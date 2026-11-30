@@ -10,15 +10,6 @@ The workspace root (`cr-misc-function\`) is **not** the git repo — the repo li
 
 ## Commands
 
-```shell
-uv sync                   # Install / sync all dependencies
-uv run ruff check .       # Lint
-uv run ruff format .      # Format
-uv run mypy .             # Type check
-uv run pytest             # Tests (tests/)
-uv run python -m app.main # Run entry point
-```
-
 CI (`.github/workflows/python-ci.yml`, uv-based) runs ruff check, ruff format --check, mypy and pytest on pushes and pull requests to `master`, `dev`, and `sit`. The test suite is small: import smoke tests plus the config consumers (`create_strategy`, `OSSConnector`, `date_util`).
 
 ## Architecture
@@ -92,37 +83,4 @@ or the IDE templates change.
 
 ## Committing Claude Code Setup
 
-When adding or updating the AI assistant config in this repo, use branch
-`chore/claude-code-setup` and the commit message below.
-
-```text
-🔧 chore(claude): add AI assistant config (Claude Code, Copilot)
-
-- Add .claude/settings.json (permissions) and CLAUDE.md project guidance
-- Add CLAUDE/ template (CLAUDE.md + slash commands)
-- Add .copilot/ (skills, instructions, prompts) and .github/copilot-instructions.md
-- Ignore .claude/settings.local.json (machine-specific permission overrides)
-```
-
-### What this setup provides
-
-- **`.claude/settings.json`** — shared Claude Code config:
-  - `permissions.deny` blocks reading/editing `.env`, `.env.dev`, `.env.prod`,
-    `.env.production`, `token.json`, `*.key`, `*service-account*.json`, and editing/writing anything under `legacy/**` (rollback/
-    reference snapshots — see AGENTS.md)
-  - No hooks: the `ruff format` + `ruff check --fix` run after Claude edits or
-    writes a `.py` file is a `PostToolUse` hook in the user's global
-    `~/.claude/settings.json`; copy it from `CLAUDE/` when setting up a machine
-- **`.claude/settings.local.json`** — this machine's permission allow-list
-  (absolute paths); gitignored, never committed
-- **`CLAUDE/`** — canonical source for this project's `CLAUDE.md` and custom
-  slash commands (`CLAUDE/commands/`); synced to the user's global
-  `~/.claude/commands` via `scripts/powershell/chat-Sync-ClaudeContext.ps1`
-- **`.copilot/`** — GitHub Copilot skills, instructions, and prompts; synced
-  to `~/.copilot/` via `chat-Sync-CopilotContext.ps1`
-- **`.github/copilot-instructions.md`** / **`.github/domain-copilot-instructions.md`**
-  — repo-wide and domain-specific Copilot instructions
-
-This repo doubles as a **template/config source**: `.claude/`, `CLAUDE/`,
-`.copilot/`, and `.github/` here are designed to be copy-pasted into other
-projects as a starting point.
+Use the `claude-setup-commit` skill when adding or updating the AI assistant config (`.claude/`, `CLAUDE/`, `.copilot/`, `.github/copilot-instructions.md`). This repo doubles as a template/config source: those folders are designed to be copied into other projects. `.claude/settings.local.json` is gitignored and never committed.
