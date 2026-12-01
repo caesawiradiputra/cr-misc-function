@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Version: 0.1.0 · Updated: 2026-11-30
+Version: 0.1.0 · Updated: 2026-12-01
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -8,51 +8,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The workspace root (`cr-misc-function\`) is **not** the git repo — the repo lives in the child folder of the same name (`cr-misc-function\cr-misc-function\`). Run all git commands from the child folder.
 
-## Commands
-
-CI (`.github/workflows/python-ci.yml`, uv-based) runs ruff check, ruff format --check, mypy and pytest on pushes and pull requests to `master`, `dev`, and `sit`. The test suite is small: import smoke tests plus the config consumers (`create_strategy`, `OSSConnector`, `date_util`).
-
 ## Architecture
 
 This is a **Python 3.11 data-engineering utility library** used in Kubernetes-based data pipelines at BFI. It connects to multiple databases and Alibaba Cloud services.
 
 ### Connection Layer (`app/connections/`)
 
-Two parallel implementations exist — use the **strategy-based** one (not the monolithic `connection.py`):
-
-- `app/connections/strategies/base.py` — `DatabaseStrategy` (ABC) + `RDBMSBaseStrategy` (shared RDBMS logic)
-- `app/connections/strategies/factory.py` — `create_strategy(db_type)` factory with typed overloads
-- One concrete strategy per database: `MSSQLStrategy`, `PostgreSQLStrategy`, `MySQLStrategy`, `TrinoStrategy`, `HiveStrategy`, `ODPSStrategy`
-- All strategies are context managers (`with create_strategy("mssql") as s:`)
-- `app/connections/oss.py` — `OSSConnector` for Alibaba Cloud OSS file operations (upload/download/refresh)
+Two parallel implementations exist — use the **strategy-based** one (`create_strategy(db_type)` in `app/connections/strategies/`), not the monolithic `connection.py`.
 
 `connection.py` is the older monolithic `DBConnector` class — kept for reference but the strategies are the active implementation.
 
-### Repository Layer (`app/repositories/`)
-
-- `BaseRepository` builds parameterized SQL from class-level constants (`DATABASE_TYPE`, `SCHEMA`/`DATABASE`, `TABLE_NAME`, `COLUMNS`)
-- Inherits generic CRUD: `select_all`, `select_one`, `select_where`, `insert_one`, `insert_bulk`, `update_where`, `delete_where`, `count`
-- Column names are validated against `COLUMNS` to prevent identifier injection
-- Subclasses declare constants + add domain methods. See `OrderRepository` as the reference implementation.
-
 ### Configuration (`app/configs/`)
 
-- `config_schemas.py` — Pydantic v2 models: `DatabaseConfig`, `LoggingConfig`, `AppConfig`, `ODPSConfig`, `OSSConfig`, `KafkaConfig`, `ElasticsearchConfig`
 - `config.py` — loads `.env` (or `/vault/secrets/.env` in Kubernetes), instantiates all schemas, exposes module-level variables. Import from here: `from app.configs.config import DATABASE_MSSQL, ODPS, LOGGING_CONFIG`
-- `log_config.py` — loguru-based logger with JSON/text console format and optional file rotation. Call `init_logging()` at entry points.
-- `database_config` dict in `config.py` drives which databases `create_strategy()` can resolve.
-
-### PVC Data Manager (`app/utils/pvc_data_manager.py`)
-
-Used for sharing DataFrames between Airflow/Kubernetes DAG tasks without repeated OSS round-trips:
-
-- In Kubernetes: uses `/shared-data` PVC mount
-- Locally: uses `./shared-data/`
-- `is_output_fresh()` checks file age against `TASK_OUTPUT_CACHE_HOURS` — set `ENABLE_TASK_OUTPUT_CACHE=false` to disable
-
-### Services (`services/`)
-
-Standalone utility functions (e.g., `data_cleaner.py`) — not tied to the app package, usable independently.
 
 ### Dev Scripts (`scripts/powershell/`, `scripts/bash/`)
 

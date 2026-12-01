@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent / "support"))
 
 from bruno_fixtures import write_app  # noqa: E402
 from bruno_loader import load  # noqa: E402
+from bruno_node import needs_node, run_pipeline  # noqa: E402
 
 
 @pytest.fixture()
@@ -134,8 +135,10 @@ def test_fixed_has_no_script_random_has_before_request_script(disc, ren, launch)
     fixed = next(t for k, t in r.files.items() if k.endswith("(fixed).yml"))
     rand = next(t for k, t in r.files.items() if k.endswith("(random).yml"))
     assert "scripts" not in fixed
-    assert "type: before-request" in rand
-    assert 'bru.setVar("random_limit"' in rand
+    # the folder holds the setup (one endpoint in it); the request stays thin
+    folder = r.files["items/folder.yml"]
+    assert "type: before-request" in folder
+    assert 'bru.setVar("random_limit"' in folder and "runtime:" not in rand
     assert "{{random_limit}}" in rand
     assert '"3"' in fixed
 
@@ -226,7 +229,7 @@ def test_json_body_fixed_and_random(disc, ren, launch):
     assert "type: json" in fixed and '"name": "Ann"' in fixed
     # an object body is written in the Body tab with the random variables
     assert '"name": "{{random_name}}"' in rand and "req.setBody(" not in rand
-    assert 'bru.setVar("random_name"' in rand
+    assert 'bru.setVar("random_name"' in r.files["c/folder.yml"]
 
 
 def test_list_body_keeps_set_body_and_shows_a_shape_preview(disc, ren, launch):
@@ -271,7 +274,8 @@ def test_form_params_become_form_body(disc, ren, launch):
     fixed = next(t for k, t in r.files.items() if k.endswith("(fixed).yml"))
     rand = next(t for k, t in r.files.items() if k.endswith("(random).yml"))
     assert "type: form-urlencoded" in fixed
-    assert "{{random_user}}" in rand and 'bru.setVar("random_user"' in rand
+    assert "{{random_user}}" in rand
+    assert 'bru.setVar("random_user"' in r.files["f/folder.yml"]
 
 
 def test_settings_defaults_and_flat_layout(disc, ren, launch):
@@ -373,9 +377,9 @@ def test_helpers_are_defined_once_in_the_collection_script(disc, ren, launch):
     root = r.files["opencollection.yml"]
     assert "globalThis.__lib = { rnd, pick, chars, ALNUM, fake };" in root
     assert "const fake = (() => {" in root
-    rand = next(t for k, t in r.files.items() if k.endswith("(random).yml"))
-    assert "const { rnd, pick, chars, ALNUM, fake } = globalThis.__lib;" in rand
-    assert "const rnd" not in rand
+    folder = r.files["items/folder.yml"]
+    assert "const { rnd, pick, chars, ALNUM, fake } = globalThis.__lib;" in folder
+    assert "const rnd" not in folder
     fixed = next(t for k, t in r.files.items() if k.endswith("(fixed).yml"))
     assert "scripts" not in fixed
 
@@ -398,3 +402,300 @@ def test_helpers_stay_inline_for_a_collection_made_before_the_shared_helpers(
 def test_no_endpoint_means_no_helper_script(disc, ren, launch):
     r = ren.render_collection(result(disc, []), "svc", local(launch))
     assert "scripts" not in r.files["opencollection.yml"]
+
+
+# ---- folder scripts: sub-folders, thin random requests, one optional filter at a time
+
+
+@pytest.fixture()
+def idn():
+    return load("bruno_identity")
+
+
+@pytest.fixture()
+def vals():
+    return load("bruno_values")
+
+
+def code_of(text):
+    """The first script `code: |-` block of a request or folder file, dedented."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.strip().startswith("code: |-"))
+    out = []
+    for ln in lines[start + 1 :]:
+        if ln.startswith("        ") or not ln.strip():
+            out.append(ln[8:])
+        else:
+            break
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def param_block(text, name):
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.strip() == f"- name: {name}")
+    block = [lines[start]]
+    for ln in lines[start + 1 :]:
+        if ln.strip().startswith("- name:") or not ln.startswith("      "):
+            break
+        block.append(ln)
+    return "\n".join(block)
+
+
+def sibling(disc, last, value, params=None, method="GET"):
+    """A route of tag `catalog` whose docstring example gives `code` a value."""
+    params = (
+        params if params is not None else [disc.Param("code", "query", "str", True)]
+    )
+    return ep(
+        disc,
+        method,
+        f"/x/{last}",
+        params=params,
+        doc=f"Example input parameter\n  code: {value}\n",
+        tags=["catalog"],
+    )
+
+
+def two_siblings(disc, **kw):
+    return [sibling(disc, "a", "CODE-A", **kw), sibling(disc, "b", "CODE-B", **kw)]
+
+
+def build(disc, ren, launch, eps, **kw):
+    return ren.render_collection(result(disc, eps), "svc", local(launch), **kw)
+
+
+def random_file(r, folder):
+    return next(
+        t
+        for k, t in r.files.items()
+        if k.startswith(folder + "/") and k.endswith("(random).yml")
+    )
+
+
+def test_sub_folders_each_get_folder_yml_with_a_script(disc, ren, launch):
+    r = build(disc, ren, launch, two_siblings(disc))
+    assert "scripts" not in r.files["catalog/folder.yml"]
+    folder_a = r.files["catalog/a/folder.yml"]
+    assert "type: before-request" in folder_a and "scripts:" in folder_a
+    code = code_of(folder_a)
+    assert 'const CODES = ["CODE-A"];' in code and "CODE-B" not in code
+    assert "Edit these lists" in code
+    assert 'bru.setVar("random_code", pick(CODES));' in code
+    assert scalar(folder_a, "seq") == 1
+    assert scalar(r.files["catalog/b/folder.yml"], "seq") == 2
+    assert r.folder_scripts == {
+        "catalog/a": "catalog/a/folder.yml",
+        "catalog/b": "catalog/b/folder.yml",
+    }
+
+
+def test_random_request_in_a_folder_scope_has_no_script(disc, ren, launch):
+    r = build(disc, ren, launch, two_siblings(disc))
+    rand = random_file(r, "catalog/a")
+    assert "runtime:" not in rand
+    assert "{{random_code}}" in param_block(rand, "code")
+    fixed = next(
+        t for k, t in r.files.items() if k.startswith("catalog/a/") and "(fixed)" in k
+    )
+    assert "scripts" not in fixed and "CODE-A" in fixed
+
+
+@needs_node
+def test_folder_script_then_request_sends_the_value(disc, ren, launch, vals):
+    r = build(disc, ren, launch, two_siblings(disc))
+    folder_code = code_of(r.files["catalog/b/folder.yml"])
+    run = run_pipeline([vals.HELPERS_SCRIPT, folder_code])[0]
+    assert run["vars"]["random_code"] == "CODE-B"
+
+
+@needs_node
+def test_folder_script_never_touches_the_request(disc, ren, launch, vals):
+    # a list body and a filter route keep req.setBody and req.setUrl in the request
+    f = disc.FieldSpec("name", "str", True)
+    model = disc.ModelSpec("B", [f], disc.Source("a.py", 1), is_list=True)
+    listing = ep(
+        disc,
+        "POST",
+        "/lists",
+        params=[disc.Param("code", "query", "str", True)],
+        body=model,
+        tags=["lists"],
+    )
+    filt = [
+        disc.Param("region", "query", "str", False),
+        disc.Param("area_id", "query", "str", False),
+    ]
+    filtered = ep(disc, "GET", "/filtered", params=filt, tags=["filtered"])
+    r = build(disc, ren, launch, [listing, filtered])
+    for folder in ("lists", "filtered"):
+        folder_code = code_of(r.files[f"{folder}/folder.yml"])
+        request_code = code_of(random_file(r, folder))
+        run = run_pipeline(
+            [
+                {"code": vals.HELPERS_SCRIPT},
+                {"code": folder_code, "readonly": True},
+                request_code,
+            ],
+            url="/filtered",
+        )[0]
+        if folder == "lists":
+            assert isinstance(run["body"], list) and "random_code" in run["vars"]
+        else:
+            assert run["url"].startswith("/filtered?")
+
+
+SET_URL = (
+    'req.setUrl(req.getUrl() + "{joiner}" + bru.getVar("random_filter_name") '
+    '+ "=" + bru.getVar("random_filter_value"));'
+)
+
+
+def filter_params(disc, required=True):
+    params = [
+        disc.Param("region", "query", "str", False),
+        disc.Param("area_id", "query", "str", False),
+    ]
+    if required:
+        params.insert(0, disc.Param("code", "query", "str", True))
+    return params
+
+
+def test_filter_mode_request(disc, ren, launch):
+    r = build(disc, ren, launch, two_siblings(disc, params=filter_params(disc)))
+    rand = random_file(r, "catalog/a")
+    assert "disabled" not in param_block(rand, "code")
+    for name in ("region", "area_id"):
+        block = param_block(rand, name)
+        assert "disabled: true" in block and "{{random_" + name + "}}" in block
+    assert scalar(rand, "url") == "{{baseUrl}}/x/a?code={{random_code}}"
+    code = code_of(rand)
+    statements = [
+        ln for ln in code.splitlines() if ln and not ln.startswith(("//", "{", "}"))
+    ]
+    assert statements == [SET_URL.format(joiner="&")]
+    folder_code = code_of(r.files["catalog/a/folder.yml"])
+    for needed in ("random_region", "random_area_id", "random_filter_name"):
+        assert needed in folder_code
+    assert "Timeline" in rand
+
+
+@needs_node
+def test_filter_joiner_follows_the_url(disc, ren, launch, vals):
+    for required, url, joiner, pattern in (
+        (True, "/x/a?code=CODE-A", "&", r"^/x/a\?code=CODE-A&(region|area_id)="),
+        (False, "/x/a", "?", r"^/x/a\?(region|area_id)="),
+    ):
+        eps = two_siblings(disc, params=filter_params(disc, required))
+        r = build(disc, ren, launch, eps)
+        request_code = code_of(random_file(r, "catalog/a"))
+        assert SET_URL.format(joiner=joiner) in request_code
+        folder_code = code_of(r.files["catalog/a/folder.yml"])
+        runs = run_pipeline(
+            [vals.HELPERS_SCRIPT, folder_code, request_code], url=url, iterations=20
+        )
+        import re
+
+        assert all(re.match(pattern, run["url"]) for run in runs)
+
+
+def test_one_optional_param_is_not_filter_mode(disc, ren, launch):
+    params = [
+        disc.Param("code", "query", "str", True),
+        disc.Param("region", "query", "str", False),
+    ]
+    r = build(disc, ren, launch, two_siblings(disc, params=params))
+    rand = random_file(r, "catalog/a")
+    assert "disabled" not in param_block(rand, "region")
+    assert "region={{random_region}}" in scalar(rand, "url")
+    assert not any("random_filter" in t for t in r.files.values())
+
+
+def test_get_and_post_in_one_folder_keep_setup_in_the_request(disc, ren, launch):
+    eps = [*two_siblings(disc), sibling(disc, "a", "CODE-A", method="POST")]
+    r = build(disc, ren, launch, eps)
+    assert "scripts" not in r.files["catalog/a/folder.yml"]
+    assert "catalog/a" not in r.folder_scripts
+    randoms = [
+        t for k, t in r.files.items() if k.startswith("catalog/a/") and "(random)" in k
+    ]
+    assert len(randoms) == 2
+    for text in randoms:
+        code = code_of(text)
+        assert 'const CODES = ["CODE-A"];' in code
+        assert 'bru.setVar("random_code", pick(CODES));' in code
+
+
+def test_flat_tag_with_several_routes_keeps_setup_in_the_request(disc, ren, launch):
+    eps = [
+        ep(
+            disc,
+            "GET",
+            "/p",
+            params=[disc.Param("code", "query", "str")],
+            tags=["catalog"],
+        ),
+        ep(
+            disc,
+            "GET",
+            "/q",
+            params=[disc.Param("id", "query", "int")],
+            tags=["catalog"],
+        ),
+    ]
+    r = build(disc, ren, launch, eps)
+    assert "scripts" not in r.files["catalog/folder.yml"]
+    assert r.folder_scripts == {}
+    for text in (t for k, t in r.files.items() if "(random)" in k):
+        assert "globalThis.__lib" in code_of(text)
+
+
+def test_single_route_tag_folder_gets_a_folder_script(disc, ren, launch):
+    r = build(disc, ren, launch, [sibling(disc, "a", "CODE-A")])
+    assert "pick(CODES)" in code_of(r.files["catalog/folder.yml"])
+    assert "runtime:" not in random_file(r, "catalog")
+    assert r.folder_scripts == {"catalog": "catalog/folder.yml"}
+
+
+@needs_node
+def test_existing_folder_yml_forces_the_request_to_be_self_contained(
+    disc, ren, launch, idn, vals
+):
+    existing = idn.ExistingState({"catalog/a/folder.yml", "docs/index.md"}, {})
+    r = build(disc, ren, launch, two_siblings(disc), existing=existing)
+    assert r.folder_scripts == {"catalog/b": "catalog/b/folder.yml"}
+    own = code_of(random_file(r, "catalog/a"))
+    run = run_pipeline([vals.HELPERS_SCRIPT, own])[0]
+    assert run["vars"]["random_code"] == "CODE-A"
+
+
+def test_old_collection_output_is_unchanged(disc, ren, launch):
+    r = build(disc, ren, launch, two_siblings(disc), central_helpers=False)
+    assert not any(k.startswith("catalog/a/") for k in r.files)
+    assert "scripts" not in r.files["catalog/folder.yml"]
+    code = code_of(random_file(r, "catalog"))
+    assert "const rnd" in code and "globalThis" not in code
+    assert "Edit these lists" not in code and "CODE-A" not in code
+    assert r.folder_scripts == {}
+
+
+def test_report_asks_the_user_to_edit_the_lists(disc, ren, launch):
+    r = build(disc, ren, launch, two_siblings(disc))
+    lines = r.report_lines()
+    assert any(
+        "catalog/a/folder.yml" in ln and ln.startswith("fill in:") for ln in lines
+    )
+
+
+def test_request_docs_mention_the_folder_script_and_filters(disc, ren, launch):
+    r = build(disc, ren, launch, two_siblings(disc, params=filter_params(disc)))
+    rand = random_file(r, "catalog/a")
+    assert "catalog/a/folder.yml" in rand
+    assert "disabled in the Params tab" in rand and "Timeline" in rand
+    plain = build(disc, ren, launch, two_siblings(disc))
+    assert "Timeline" not in random_file(plain, "catalog/a")
+
+
+def test_docs_do_not_name_a_folder_script_that_was_not_written(disc, ren, launch):
+    r = build(disc, ren, launch, [ep(disc, "GET", "/ping", tags=["health"])])
+    assert "scripts" not in r.files["health/folder.yml"]
+    assert "folder script" not in random_file(r, "health")

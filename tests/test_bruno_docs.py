@@ -409,7 +409,8 @@ def test_sync_uses_shared_helpers_only_when_the_collection_defines_them(world):
     with open(world.repo / "app" / "main.py", "a", encoding="utf-8") as f:
         f.write('\n\n@app.get("/extra3")\ndef extra3(n: int = 1):\n    return 1\n')
     assert world.run("sync") == 0
-    new = next(world.col.rglob("Get extra3 (random).yml")).read_text(encoding="utf-8")
+    # the new folder holds the setup (one endpoint in it) and uses the shared helpers
+    new = (world.col / "extra3" / "folder.yml").read_text(encoding="utf-8")
     assert "globalThis.__lib" in new and "const rnd" not in new
     # a collection made before the shared helpers has no definition: keep helpers inline
     text = root.read_text(encoding="utf-8")
@@ -419,3 +420,90 @@ def test_sync_uses_shared_helpers_only_when_the_collection_defines_them(world):
     assert world.run("sync") == 0
     old = next(world.col.rglob("Get extra4 (random).yml")).read_text(encoding="utf-8")
     assert "const rnd" in old and "globalThis" not in old
+    assert "scripts" not in (world.col / "extra4" / "folder.yml").read_text(
+        encoding="utf-8"
+    )
+
+
+# ---- sub-folders and folder scripts
+
+SCRIPTED_ROUTES = """
+
+def pick_orders(code: str = "CODE-A"):
+    return []
+
+
+router.add_api_route("/c", pick_orders)
+router.add_api_route("/d", pick_orders)
+"""
+
+
+def add_scripted_routes(world):
+    path = world.repo / "app" / "api" / "endpoints" / "orders.py"
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(SCRIPTED_ROUTES)
+
+
+def concept_text(world, needle):
+    return next(
+        p.read_text(encoding="utf-8")
+        for p in (world.col / "docs" / "requests").iterdir()
+        if needle in p.read_text(encoding="utf-8").split("# Parameters")[0]
+    )
+
+
+@pytest.fixture()
+def scripted(world):
+    add_scripted_routes(world)
+    assert world.run("sync", reason="two scripted routes") == 0
+    return world
+
+
+def test_concept_files_include_the_sub_folder(scripted):
+    text = concept_text(scripted, "GET /api/v1/orders/c")
+    state = json.loads(text.split("```json")[1].split("```")[0])
+    assert state["files"] and all(f.startswith("orders/c/") for f in state["files"])
+    assert "Requests in folder `orders/c`" in text
+
+
+def test_concept_tag_has_no_slash(scripted):
+    head = concept_text(scripted, "GET /api/v1/orders/c").split("---")[1]
+    tags = next(ln for ln in head.splitlines() if ln.startswith("tags:"))
+    assert "orders-c" in tags and "/" not in tags
+
+
+def test_scripted_folder_is_named_in_the_concept_and_the_log(scripted):
+    folder = scripted.col / "orders" / "c" / "folder.yml"
+    assert "pick(CODES)" in folder.read_text(encoding="utf-8")
+    text = concept_text(scripted, "GET /api/v1/orders/c")
+    assert "folder script `orders/c/folder.yml`" in text
+    log = (scripted.col / "docs" / "log.md").read_text(encoding="utf-8")
+    assert "orders/c/folder.yml" in log and "orders/d/folder.yml" in log
+    assert lint(scripted.col / "docs").returncode == 0
+
+
+def test_sync_adds_sub_folders_and_never_rewrites_anything(world):
+    before = world.snapshot()
+    add_scripted_routes(world)
+    assert world.run("sync") == 0
+    after = world.snapshot()
+    changing = {"docs/index.md", "docs/log.md"}
+    assert all(after[k] == v for k, v in before.items() if k not in changing)
+    assert {"orders/c/folder.yml", "orders/d/folder.yml"} <= set(after) - set(before)
+    assert world.run("sync") == 0
+    assert world.snapshot() == after
+
+
+def test_sync_into_a_folder_that_already_has_a_folder_yml_stays_self_contained(world):
+    path = world.repo / "app" / "api" / "endpoints" / "orders.py"
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(
+            '\n\n@router.post("/z", tags=["orders"])\ndef make_z(code: str = "CODE-A"):\n    return {}\n'
+        )
+    folder_yml = (world.col / "orders" / "folder.yml").read_bytes()
+    assert world.run("sync") == 0
+    assert (world.col / "orders" / "folder.yml").read_bytes() == folder_yml
+    text = next(world.col.rglob("Post orders z (random).yml")).read_text(
+        encoding="utf-8"
+    )
+    assert "globalThis.__lib" in text and 'bru.setVar("random_code"' in text

@@ -31,10 +31,17 @@ from bruno_launch import LaunchResult
 from bruno_params import ModelSpec, Param
 from bruno_values import (
     HELPERS_SCRIPT,
+    RandomParts,
+    Setter,
+    compose,
+    filter_code,
     fixed_body,
     fixed_value,
+    param_setter,
     random_js,
+    random_parts,
     random_request,
+    unique_consts,
 )
 
 MODES = ("fixed", "random")
@@ -160,6 +167,9 @@ class _Built:
     text: str
     todos: list[str] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
+    folder_code: str | None = (
+        None  # script for folder.yml when the folder holds the setup
+    )
 
 
 def _entries_fixed(ep: Endpoint, ident: str, todos: list[str]) -> list[_Entry]:
@@ -177,14 +187,22 @@ def _entries_fixed(ep: Endpoint, ident: str, todos: list[str]) -> list[_Entry]:
     return out
 
 
-def _entries_random(ep: Endpoint) -> list[_Entry]:
+def _entries_random(
+    ep: Endpoint, filters: frozenset[str] = frozenset()
+) -> list[_Entry]:
+    """Random-mode entries; the optional filters are listed disabled (one is sent)."""
     known = {(p.location, p.name): p for p in ep.params}
     path_params = [
         known.get(("path", n)) or Param(n, "path", "str") for n in _path_names(ep.path)
     ]
     others = [p for p in ep.params if p.location in ("query", "header", "form")]
     return [
-        _Entry(p.name, "{{" + var_name(p.name) + "}}", p.location)
+        _Entry(
+            p.name,
+            "{{" + var_name(p.name) + "}}",
+            p.location,
+            not (p.location == "query" and p.name in filters),
+        )
         for p in [*path_params, *others]
     ]
 
@@ -232,6 +250,66 @@ def _random_script(ep: Endpoint, central: bool) -> tuple[str, list[str]]:
     return "".join(scripts), notes
 
 
+@dataclass
+class _RandomPlan:
+    """What a random request needs, before it is placed in a folder or the request."""
+
+    parts: RandomParts
+    setters: list[Setter]
+    notes: list[str]
+
+    @property
+    def filters(self) -> list[str]:
+        return self.parts.filters
+
+
+def _random_plan(ep: Endpoint) -> _RandomPlan:
+    parts = random_parts(ep, seed_lists=True)
+    setters = list(parts.setters)
+    notes = [f"{i.field}: {i.reason}" for i in parts.incomplete]
+    extra = [p for p in ep.params if p.location == "form"]
+    declared = {p.name for p in ep.params if p.location == "path"}
+    extra += [
+        Param(n, "path", "str") for n in _path_names(ep.path) if n not in declared
+    ]
+    for p in extra:
+        setter, incomplete = param_setter(p, ep, seed_lists=True)
+        setters.append(setter)
+        notes += [f"{i.field}: {i.reason}" for i in incomplete]
+    return _RandomPlan(parts, unique_consts(setters), notes)
+
+
+def _layout_scripts(
+    rp: _RandomPlan, joiner: str, folder_scope: bool
+) -> tuple[str, str | None]:
+    """(request script, folder script). The folder script only calls `bru.setVar`.
+
+    It also runs before the fixed request, so `req.setBody` and `req.setUrl` always
+    stay in the random request's own script.
+    """
+    consts = list(dict.fromkeys(c for s in rp.setters for c in s.consts))
+    setup = [s.code for s in rp.setters]
+    tail = list(rp.parts.request_lines)
+    if rp.filters:
+        setup.append(filter_code(rp.filters, rp.parts.filter_names))
+        tail += [
+            "// Add the one optional filter chosen at random "
+            f"({', '.join(rp.parts.filter_names)}).",
+            f'req.setUrl(req.getUrl() + "{joiner}" + bru.getVar("random_filter_name")'
+            ' + "=" + bru.getVar("random_filter_value"));',
+        ]
+    if folder_scope:
+        folder_code = compose(consts, setup, True) if setup else None
+        if not tail:
+            return "", folder_code
+        if rp.parts.request_lines:  # the body lines use the shared helpers
+            return compose([], tail, True), folder_code
+        return "{\n" + "\n".join(tail) + "\n}\n", folder_code
+    if not (setup or tail):
+        return "", None
+    return compose(consts, setup + tail, True), None
+
+
 def _cell(text: object) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
@@ -241,7 +319,12 @@ def _type_label(type_name: str, is_list: bool) -> str:
     return f"list[{label}]" if is_list and not label.startswith("list[") else label
 
 
-def _docs(ep: Endpoint, mode: str) -> str:
+def _docs(
+    ep: Endpoint,
+    mode: str,
+    folder_script: str | None = None,
+    filters: list[str] | None = None,
+) -> str:
     """Markdown for the request's Docs tab; facts from the code only, no sample values."""
     lines: list[str] = []
     if ep.docstring:
@@ -311,8 +394,21 @@ def _docs(ep: Endpoint, mode: str) -> str:
         ]
     if mode == "fixed":
         note = "Fixed values. `TODO` means the code gave no example; fill it in."
+    elif folder_script:
+        note = (
+            f"Random values set by the folder script (`{folder_script}`) from its "
+            "constant lists; edit the lists there. They check the request shape, not "
+            "real results."
+        )
     else:
         note = "Random fake values, set by the before-request script; they check the request shape, not real results."
+    if filters and mode == "random":
+        names = ", ".join(f"`{f}`" for f in filters)
+        note += (
+            f" {names} are optional filters: one is chosen at random and added to the "
+            "URL by this request's script, so each is listed disabled in the Params tab "
+            "(with the value picked for this call). The sent URL is in the Timeline tab."
+        )
     lines += ["", "### About this request", "", note]
     return "\n".join(lines)
 
@@ -325,14 +421,23 @@ def build_request(
     seq: int,
     auth: AuthPlan,
     central: bool = True,
+    layout: bool = False,
+    folder_path: str | None = None,
 ) -> _Built:
+    """One request file. `layout` writes the folder-script layout; `folder_path` is the
+    folder file that holds this request's setup (the request script is then thin)."""
     todos: list[str] = []
     incomplete: list[str] = []
+    rp = _random_plan(ep) if layout and mode == "random" else None
+    filter_names = frozenset(rp.parts.filter_names) if rp else frozenset()
     entries = (
-        _entries_fixed(ep, ident, todos) if mode == "fixed" else _entries_random(ep)
+        _entries_fixed(ep, ident, todos)
+        if mode == "fixed"
+        else _entries_random(ep, filter_names)
     )
 
     headers = [e for e in entries if e.kind == "header"]
+    url_text = _url(ep, entries, auth)
     lines = [
         "info:",
         f"  name: {q(name)}",
@@ -341,7 +446,7 @@ def build_request(
         "",
         "http:",
         f"  method: {ep.method.upper()}",
-        f"  url: {q(_url(ep, entries, auth))}",
+        f"  url: {q(url_text)}",
     ]
     header_rows = [(h.name, h.value) for h in headers if h.enabled]
     if auth.header:
@@ -387,7 +492,9 @@ def build_request(
                 if res.enabled:
                     data[p.name] = res.value
             body_json = json.dumps(data, indent=2)
-    elif (template := random_request(ep).body_template) is not None:
+    elif (
+        template := rp.parts.body_template if rp else random_request(ep).body_template
+    ) is not None:
         # The body refers to the random_<field> variables set by the script.
         body_json = template
     elif ep.body is not None:
@@ -404,8 +511,14 @@ def build_request(
             lines += [f"      - name: {qn(e.name)}", f"        value: {q(e.value)}"]
     lines.append("  auth: inherit")
 
+    folder_code: str | None = None
     if mode == "random":
-        script, notes = _random_script(ep, central)
+        if rp is not None:
+            joiner = "&" if "?" in url_text else "?"
+            script, folder_code = _layout_scripts(rp, joiner, folder_path is not None)
+            notes = rp.notes
+        else:
+            script, notes = _random_script(ep, central)
         incomplete += [f"{ident}: {n}" for n in notes]
         if script:
             lines += [
@@ -415,8 +528,14 @@ def build_request(
                 "    - type: before-request",
                 f"      code: {block(script, 8)}",
             ]
-    lines += ["", SETTINGS.rstrip("\n"), "", "docs: " + block(_docs(ep, mode), 2), ""]
-    return _Built("\n".join(lines), todos, incomplete)
+    docs = _docs(
+        ep,
+        mode,
+        folder_path if folder_code else None,
+        rp.parts.filter_names if rp else None,
+    )
+    lines += ["", SETTINGS.rstrip("\n"), "", "docs: " + block(docs, 2), ""]
+    return _Built("\n".join(lines), todos, incomplete, folder_code)
 
 
 # ---------------------------------------------------------------- collection
@@ -433,6 +552,18 @@ def _environment(env: str, base_url: str, description: str, secrets: list[str]) 
     for s in secrets:
         lines += ["  - secret: true", f"    name: {s}", '    description: ""']
     return "\n".join(lines) + "\n"
+
+
+def _folder_yml(name: str, seq: int, script: str | None = None) -> str:
+    text = (
+        f"info:\n  name: {q(name)}\n  type: folder\n  seq: {seq}\n\n"
+        "request:\n  auth: inherit\n"
+    )
+    if script:
+        text += (
+            f"  scripts:\n    - type: before-request\n      code: {block(script, 8)}\n"
+        )
+    return text
 
 
 def _opencollection(name: str, scripts: list[tuple[str, str]]) -> str:
@@ -463,6 +594,8 @@ class Rendered:
     todos: list[str] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
     placeholders: list[str] = field(default_factory=list)
+    # folder -> folder.yml path, for folders whose script holds the random setup
+    folder_scripts: dict[str, str] = field(default_factory=dict)
 
     def report_lines(self) -> list[str]:
         lines = list(self.discovery.outcome_lines())
@@ -561,7 +694,9 @@ def render_collection(
     token = result.token
     token_ident = f"POST {normalize_path(token.path)}" if token else None
     endpoints = [e for e in result.endpoints if identity(e) != token_ident]
-    the_plan = plan(endpoints, existing or ExistingState(set(), {}))
+    the_plan = plan(
+        endpoints, existing or ExistingState(set(), {}), group=central_helpers
+    )
     auth = AuthPlan.from_discovery(result)
     secrets = [auth.secret] if auth.secret else []
     collection_scripts: list[tuple[str, str]] = []
@@ -601,14 +736,43 @@ def render_collection(
         files.update(_token_files(token, 1))
         folders["auth"] = "auth"
         seqs["auth"] = 1
+    # The folder script holds the random setup only when this run writes the folder.yml
+    # and the folder holds a single endpoint; otherwise the request keeps its own setup
+    # (an existing folder.yml is never rewritten, so a request cannot rely on it).
+    present = {f.casefold() for f in (existing.files if existing else set())}
+    per_folder: dict[str, int] = {}
     for item in the_plan.add:
-        folder = folders.setdefault(item.folder.casefold(), item.folder)
-        if f"{folder}/folder.yml" not in files:
-            files[f"{folder}/folder.yml"] = (
-                f"info:\n  name: {q(folder)}\n  type: folder\n  seq: {len(folders)}\n\n"
-                "request:\n  auth: inherit\n"
+        per_folder[item.folder.casefold()] = (
+            per_folder.get(item.folder.casefold(), 0) + 1
+        )
+    top_seq: dict[str, int] = {key: 1 for key in folders}
+    scripts: dict[str, str | None] = {}
+    for item in the_plan.add:
+        top, _, sub = item.folder.partition("/")
+        top = folders.setdefault(top.casefold(), top)
+        top_seq.setdefault(top.casefold(), len(folders))
+        folder = f"{top}/{sub}" if sub else top
+        scope = (
+            central_helpers
+            and per_folder[item.folder.casefold()] == 1
+            and f"{folder}/folder.yml".casefold() not in present
+        )
+        code = _add_pair(rendered, item, folder, seqs, auth, central_helpers, scope)
+        scripts.setdefault(top, None)
+        if sub and folder not in scripts:
+            scripts[folder] = code
+        elif not sub and code:
+            scripts[top] = code
+    for folder, code in scripts.items():
+        top, _, sub = folder.partition("/")
+        seq = sub_seq_of(folder, scripts, top_seq)
+        files[f"{folder}/folder.yml"] = _folder_yml(sub or top, seq, code)
+        if code:
+            rendered.folder_scripts[folder] = f"{folder}/folder.yml"
+            rendered.placeholders.append(
+                f"{folder}/folder.yml: edit the value lists and ranges "
+                "(only values the code shows were seeded)"
             )
-        _add_pair(rendered, item, folder, seqs, auth, central_helpers)
 
     if launch.url.endswith("<port>"):
         rendered.placeholders.append(
@@ -631,6 +795,17 @@ def render_collection(
     return rendered
 
 
+def sub_seq_of(
+    folder: str, scripts: dict[str, str | None], top_seq: dict[str, int]
+) -> int:
+    """`seq` of a folder: its place among the top folders, or among its siblings."""
+    top, _, sub = folder.partition("/")
+    if not sub:
+        return top_seq[top.casefold()]
+    siblings = [f for f in scripts if f.partition("/")[0] == top and "/" in f]
+    return siblings.index(folder) + 1
+
+
 def _add_pair(
     rendered: Rendered,
     item: Planned,
@@ -638,15 +813,31 @@ def _add_pair(
     seqs: dict[str, int],
     auth: AuthPlan,
     central: bool,
-) -> None:
+    folder_scope: bool = False,
+) -> str | None:
+    """Add the fixed and random request; returns the folder script text, if any."""
+    folder_code: str | None = None
     for mode, req_name in zip(MODES, (item.fixed_name, item.random_name)):
         seqs[folder] = seqs.get(folder, 0) + 1
         built = build_request(
-            item.endpoint, item.identity, req_name, mode, seqs[folder], auth, central
+            item.endpoint,
+            item.identity,
+            req_name,
+            mode,
+            seqs[folder],
+            auth,
+            central,
+            layout=central,
+            folder_path=f"{folder}/folder.yml"
+            if folder_scope and mode == "random"
+            else None,
         )
         rendered.files[f"{folder}/{req_name}.yml"] = built.text
         rendered.todos += built.todos
         rendered.incomplete += built.incomplete
+        if built.folder_code:
+            folder_code = built.folder_code
+    return folder_code
 
 
 # -------------------------------------------------------------------- writer
