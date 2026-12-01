@@ -166,14 +166,7 @@ Moved to `~/.claude/docs/docker-image-ci.md`. Read it before creating or changin
 
 ## Git Branch Strategy
 
-This branch topology and its merge strategies apply to repos the user created themselves, or any repo that already has `master`/`dev`/`sit` branches present — not universally to every repo. A repo created by someone else may follow a completely different flow (no `sit` branch, a different staging setup, trunk-based, etc.) — check which branches actually exist (`git branch -a` / `git ls-remote --heads`, fetching first) before assuming this structure applies, and defer to whatever convention that repo's own branches/history/CLAUDE.md actually show instead of forcing this pattern onto it. Confirmed explicitly by the user (data-pipeline repo session, 2026-09-24) after first learning the convention repo-by-repo, then clarifying it's cross-repo but not universal.
-
-- **`master`/`main`** — the production state of the repo. Receives **merge commits from `dev`** (a regular merge, not squash) when `dev` is promoted to production.
-- **`dev`/staging** — based/reset from `master`; the pre-production stage and the final check before a PR to `master`. Feature/fix/chore branches PR into `dev` using a **squash merge**, specifically to keep `dev`'s history clean (one commit per ticket, not the working branch's full commit-by-commit history).
-- **`sit`** — based/reset from `dev`; the environment referred to for testing. Receives **merge commits (not squash)** directly from `fea`/`fix`/etc. branches — never from `dev`. Unlike `dev`, `sit` can carry commits from **multiple** feature/fix branches at once, since it exists for shared/simultaneous testing of several in-flight branches before each is individually ready to squash-merge into `dev`. If a feature PR into `sit` conflicts with it, reset `sit` to `dev` instead of resolving the conflict (the user's rule, 2026-10-02).
-- **`fea`/`fix`/`chore`/etc.** — the actual work branches, based off `dev`. PR target is `dev`, not `master`.
-
-**A PR opened against `dev` must be complete and final at the moment it's opened** — since it's expected to be squash-merged, nothing should need to land afterward. Concretely: generate and include the per-ticket release changelog (`release/<TICKET-ID>/CHANGELOG.md`, per the `/generate-pr-message` command) and any other doc updates *before* opening the PR, as part of the same branch, not as a follow-up once `dev` already has the feature merged. If something is missed after the squash-merge has already landed, fix it with a small new branch and a normal follow-up PR back into `dev` — **never** amend and force-push `dev` to fold a missed file into the already-merged commit. `dev`'s tip is shared history the moment a PR merges into it, and rewriting it is destructive even when the fix itself is trivial. (Learned 2026-09-24, a data-pipeline repo PROJ-1841 session: attempted exactly this — amending the just-merged squash commit and force-pushing `dev` to fold in a changelog file — and the user stopped it as destructive before it executed. The changelog shipped instead as a normal follow-up PR into `dev`.)
+Moved to `~/.claude/docs/git-branch-strategy.md`. Read it before creating a branch, opening or merging a PR, or touching `dev`, `sit` or `master`. Key rules: work branches PR into `dev` as a squash merge, `dev` goes to `master` as a merge commit, and never amend and force-push `dev`.
 
 ---
 
@@ -293,65 +286,13 @@ already known to be wrong.
   context.ps1` and `user-prompt-repo-focus.ps1` — reinforce this by
   reporting sibling repos at boot and re-resolving a specific one the first
   time it's `@`-mentioned each session.)
-- **On a WSL-remote Antigravity/VS Code session, a Python extension error
-  mentioning `pet` (Python Environment Tools) — `spawn .../python-env-tools/
-  bin/pet ENOENT` or "PET failed after 3 restart attempts" — means the
-  installed `ms-python.python` build is missing its native locator binary,
-  not a settings/PATH problem.** Check first: `find
-  ~/.antigravity-ide-server/extensions/ms-python.python-*/python-env-tools`
-  — if the whole `python-env-tools/` dir is absent, the extension resolved to
-  the `universal` variant (no bundled native binaries) instead of a
-  platform-specific one (compare against `extensions.json`'s
-  `targetPlatform` field for that entry). Reinstalling or picking a different
-  version via "Install Another Version" does **not** fix this — the gallery
-  serves `universal` regardless of version. Fix: download the *exact
-  installed version's* `linux-x64` VSIX directly from the Marketplace API
-  (`https://marketplace.visualstudio.com/_apis/public/gallery/publishers/
-  ms-python/vsextensions/python/<version>/vspackage?targetPlatform=linux-x64`),
-  `gunzip` it (curl saves it gzip-encoded, not a raw zip), extract
-  `extension/python-env-tools/bin/pet` from it with Python's `zipfile`
-  (`unzip` may not be installed), copy it into the installed extension's own
-  `python-env-tools/bin/pet`, and `chmod +x` it. This recurs on every
-  extension auto-update, since the binary lives inside the versioned,
-  auto-replaced extension folder — disable Auto Update for `ms-python.python`
-  specifically (Extensions panel → `...` → Disable Auto Update) to stop the
-  cycle, or expect to redo the fix after each update. A separate, unrelated
-  PATH issue can co-occur on the same kind of session: the remote extension
-  host process often does not inherit `~/.local/bin` (check via `tr '\0' '\n'
-  < /proc/<server-pid>/environ | grep ^PATH=`), which breaks `uv`-dependent
-  discovery (`python-envs.alwaysUseUv`) separately from the `pet` binary
-  issue — diagnose and fix each independently, don't assume fixing one fixes
-  the other. (Added 2026-09-10, lakehouse repo session: both issues stacked on
-  the same Antigravity-IDE-over-WSL session; the PET fix required extracting
-  a binary from the official Marketplace VSIX since the repo's own GitHub
-  releases ship no binary assets at all.)
+- **A WSL-remote Antigravity/VS Code Python extension error mentioning `pet` (`spawn .../python-env-tools/bin/pet ENOENT`)** means the installed `ms-python.python` build lacks its native locator binary. Read `~/.claude/docs/antigravity-pet-fix.md` before diagnosing it.
 
 ---
 
 ## Data Lake / DataWorks Conventions
 
-Scoped to data-lake pipelines and DataWorks nodes; not rules for other work.
-(Added 2026-10-14, a data-pipeline repo PROJ-1869 session.)
-
-- **The `dt` partition key is plain `yyyymmdd`.** Don't append a suffix such as
-  `_full` or change the format. A one-off load (initial seed) gets a plain `dt`
-  that no scheduled run ever writes, so `writeMode: truncate` cannot replace it.
-  (The user rejected `_full` twice: "that broke the convention of dt =
-  yyyymmdd only".)
-- **DataWorks nodes receive `${bizdate}` only.** Derive any other date through
-  the node's scheduling parameter (for example `bizdate=$[yyyymmdd-182]` on the
-  odps node for a six-month cutoff) instead of inventing `${cutoff_date}`-style
-  parameters. Check the node's parameter against the run log before relying on it.
-- **Test a data fix along the lineage, layer by layer.** Check the upstream
-  inputs the fix depends on (columns exist, are populated, fresh, the right
-  row counts; a silver model can union several raw sources, so count each),
-  the changed model itself (the distribution the fix should change), and the
-  downstream models that read it (they still build, row counts and null rates
-  look sane, no fan-out; `dbt ls --select <model>+` lists dependents). Gather
-  evidence at each hop before trusting the next, because `COALESCE` and
-  `LEFT JOIN` fallbacks downstream can hide a wrong or empty upstream layer.
-  Keep runs scoped to the models involved. (Added 2026-10-14, seen in two
-  lakehouse sessions.)
+Moved to `~/.claude/docs/data-lake-conventions.md`. Read it before working on data-lake pipelines, DataWorks nodes, `dt` partitions or data fixes. Key rules: `dt` is plain `yyyymmdd`, and DataWorks nodes receive `${bizdate}` only.
 
 ---
 
@@ -392,6 +333,7 @@ Rules VS Code cannot auto-fix — apply these manually when writing or editing M
 - **Mermaid diagrams: use `<br/>` for line breaks, not `\n`.** `\n` inside a node or edge label renders as a literal backslash-n in some previewers (confirmed in VS Code's markdown preview) — use `<br/>` instead.
 - **Object names and code-related text go in backticks.** Tables, columns, schemas, hosts, databases, workspaces, node and workflow names, paths, file names, cron expressions, commands and SQL keywords are written as inline code, in chat replies and in documents. In Confluence HTML use `<code>…</code>`. Plain words, labels and ticket keys stay plain text. (Added 2026-10-09, a BAST session: the user asked for it, then confirmed the result.)
 - **Bahasa BAST and Confluence docs keep technical terms in English.** Translate only the connecting prose and instructions; words such as upload, folder, file, row, key, partition, delimiter, match, reject, delete, apply, promote, notice, alert, warning, mention, Variable, Connection, state, retry, re-run, cumulative list and un-release stay English. SQL and code comments are English. (Added 2026-10-14, a whitelist ops page: the first draft translated everything and the user asked for English technical terms.)
+- **A bug fix on an existing BAST is appended, never edited in place.** Leave the old description, DDCL rows and Scenario Test rows exactly as they are. Add a divider row (or divider line in the description cell) labelled `BugFixing YYYYMMDD`, then the new description paragraph, DDCL rows and Scenario Test rows below it. The fix script goes in `release/<TICKET>/ddl/`, not in the prod-state folder, until the ticket is deployed. (Added 2026-11-30, DA-1885: I rewrote the original BAST rows for an `AND` to `OR` view fix and the user asked, "where the change in BAST? ... should not change the old BAST but append new line and row with label divider `BugFixing YYYYMMDD`".)
 
 ---
 
@@ -417,30 +359,7 @@ Rules VS Code cannot auto-fix — apply these manually when writing or editing M
 
 ## Work Logbook (weekly reporting)
 
-The user's tracking of what they did, used for weekly reporting. Master file:
-`~/.claude/logbook/logbook.csv`; Windows copy:
-`/mnt/c/Users/<WINDOWS_USERNAME>/Documents/Work/Logbook/logbook.csv`. Use the `logbook` skill
-(`~/.claude/skills/logbook/`) and its helper; never hand-edit the CSV.
-
-- When a task finishes, or a PR is opened or merged, **propose** a logbook row
-  (ticket, one-line outcome-first task, status) and write it after the user's OK.
-- One row per ticket per day; the helper upserts, so later status changes update
-  the same row.
-- Skills that finish a unit of work (`/generate-pr-message`, `jira-ticket-kickoff`,
-  `bast-generator`) propose the row themselves at their last step.
-- To backfill a period, summarize from git commits, PRs and release docs
-  (`release/<TICKET>/CHANGELOG.md`, including its requirement-update and
-  decision sections), never from session transcripts (too large, and the
-  PR/commit record is more accurate).
-- The weekly Confluence tracker page is generated from the CSVs only when asked
-  (`/logbook` publish procedure); finished work moves to the archive CSV 7 days after it became Done, and paused tickets go to an On Hold child page.
-- The CSVs and `jira-cache.json` are the source of truth; to recheck, run `/logbook check` (CSV vs
-  git/PRs vs Jira) and never read the Confluence page back for state.
-- `sync` copies to the Windows folder only when the master changed; run it at the
-  first logbook touch of a session or when asked, not after every edit.
-- The CAB register (`cab-register.csv` in the Windows logbook folder) is read by the helper
-  (`logbook.py cab`, `pipeline`, `check`, `week`); the user updates it after each CAB session
-  (Monday and Wednesday). It owns the dates, Jira owns the status.
+Moved to `~/.claude/docs/work-logbook.md`. Read it when a task finishes, a PR is opened or merged, or the user mentions the logbook or the weekly report. Use the `logbook` skill and its helper, never hand-edit the CSV, and propose a row before writing it.
 
 ---
 
