@@ -140,7 +140,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         print(f"refused: {exc}; nothing was written")
         return 1
     # A collection made before the shared helpers has no `globalThis.__lib` definition with
-    # `fake` in its collection script, so new random requests keep their helpers inline.
+    # `fake` in its collection script, so new random requests keep their helpers inline
+    # and the old flat layout (no sub-folders, no folder scripts).
     try:
         root_text = (out_dir / "opencollection.yml").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
