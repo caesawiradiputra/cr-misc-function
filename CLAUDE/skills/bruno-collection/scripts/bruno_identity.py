@@ -185,8 +185,39 @@ def folder_for(ep: Endpoint) -> str:
     return "root"
 
 
-def _planned(ep: Endpoint) -> Planned:
-    folder = folder_for(ep)
+def group_folders(endpoints: list[Endpoint]) -> dict[str, str]:
+    """Identity -> `<tag>/<last segment>` for routes of one tag that are siblings.
+
+    Siblings share the parent path and the same set of (parameter name, location)
+    pairs, and end in a static segment. When a sibling set has two or more different
+    last segments, each of its endpoints gets its own sub-folder (a lower-case,
+    Windows-safe segment). Computed over every discovered endpoint, so the folder of
+    an endpoint does not depend on what the collection already holds.
+    """
+    by_tag: dict[str, list[Endpoint]] = {}
+    for ep in endpoints:
+        by_tag.setdefault(folder_for(ep).casefold(), []).append(ep)
+    out: dict[str, str] = {}
+    for eps in by_tag.values():
+        siblings: dict[tuple, list[Endpoint]] = {}
+        for ep in eps:
+            segments = [s for s in normalize_path(ep.path).split("/") if s]
+            if not segments or PARAM.match(segments[-1]):
+                continue
+            params = tuple(sorted({(p.name, p.location) for p in ep.params}))
+            siblings.setdefault(("/".join(segments[:-1]), params), []).append(ep)
+        for group in siblings.values():
+            lasts = {normalize_path(e.path).rsplit("/", 1)[-1].lower() for e in group}
+            if len(lasts) < 2:
+                continue
+            for e in group:
+                last = normalize_path(e.path).rsplit("/", 1)[-1].lower()
+                out[identity(e)] = f"{folder_for(e)}/{windows_safe(safe_name(last))}"
+    return out
+
+
+def _planned(ep: Endpoint, folder: str | None = None) -> Planned:
+    folder = folder or folder_for(ep)
     fixed, random_ = request_names(ep)
     return Planned(
         ep,
@@ -198,8 +229,11 @@ def _planned(ep: Endpoint) -> Planned:
     )
 
 
-def plan(endpoints: list[Endpoint], existing: ExistingState) -> Plan:
+def plan(
+    endpoints: list[Endpoint], existing: ExistingState, group: bool = False
+) -> Plan:
     result = Plan()
+    grouped = group_folders(endpoints) if group else {}
     groups: dict[str, list[Endpoint]] = {}
     for ep in endpoints:
         groups.setdefault(identity(ep), []).append(ep)
@@ -222,24 +256,24 @@ def plan(endpoints: list[Endpoint], existing: ExistingState) -> Plan:
             else:
                 result.unchanged.append(ident)
         else:
-            candidates.append(_planned(eps[0]))
+            candidates.append(_planned(eps[0], grouped.get(ident)))
 
     by_file: dict[str, list[Planned]] = {}
     for cand in candidates:
         for path in cand.files:
             by_file.setdefault(path.casefold(), []).append(cand)
-    clashed = {id(c) for group in by_file.values() if len(group) > 1 for c in group}
+    clashed = {id(c) for same in by_file.values() if len(same) > 1 for c in same}
     seen: set[frozenset[int]] = set()
-    for group in by_file.values():
-        key = frozenset(id(c) for c in group)
-        if len(group) > 1 and key not in seen:
+    for same in by_file.values():
+        key = frozenset(id(c) for c in same)
+        if len(same) > 1 and key not in seen:
             seen.add(key)
             result.collisions.append(
                 Collision(
                     "two endpoints map to the same file name; needs a naming decision",
-                    [c.identity for c in group],
-                    [c.endpoint.source for c in group],
-                    sorted({p for c in group for p in c.files}),
+                    [c.identity for c in same],
+                    [c.endpoint.source for c in same],
+                    sorted({p for c in same for p in c.files}),
                 )
             )
 
