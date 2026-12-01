@@ -586,10 +586,27 @@ HELPERS_SCRIPT = (
 )
 
 
-def _wrap(lines: list[str], central: bool = False) -> str:
+def _wrap(
+    lines: list[str],
+    central: bool = False,
+    consts: list[tuple[str, str]] | None = None,
+) -> str:
     body = "\n".join(lines)
     inline = PRELUDE + (FAKE_JS if "fake." in body else "")
-    return "{\n" + (HELPERS_REF if central else inline) + body + "\n}\n"
+    declared = ""
+    if consts:
+        declared = (
+            "// Edit these lists and ranges: one value is picked at random for each request.\n"
+            + "".join(f"const {name} = {literal};\n" for name, literal in consts)
+        )
+    return "{\n" + (HELPERS_REF if central else inline) + declared + body + "\n}\n"
+
+
+def compose(
+    consts: list[tuple[str, str]], lines: list[str], central: bool = False
+) -> str:
+    """One wrapped script: helpers, the constants (lists and ranges), then the lines."""
+    return _wrap(lines, central, consts)
 
 
 def random_js(
@@ -614,10 +631,149 @@ def random_js(
 
 
 TEXT_KINDS = {"str", "uuid", "date", "datetime", "email", "url"}
+RANGE_BLOCKERS = ("ge", "gt", "le", "lt", "multiple_of")
+COUNT_SUFFIXES = ("count", "qty", "quantity", "limit", "size")
+
+
+@dataclass
+class Setter:
+    """One `bru.setVar` statement and the constants (lists, ranges) it needs."""
+
+    var: str
+    code: str
+    consts: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass
+class RandomParts:
+    """The pieces of a random request script, before they are placed.
+
+    `setters` only call `bru.setVar`, so they may run in a folder script, which also
+    runs before the fixed request. `request_lines` (`req.setBody`) must stay in the
+    request itself. `filters` are the variables of the optional query parameters when
+    there are two or more (one is sent at a time); `filter_names` are their real names.
+    """
+
+    setters: list[Setter] = field(default_factory=list)
+    request_lines: list[str] = field(default_factory=list)
+    filters: list[str] = field(default_factory=list)
+    filter_names: list[str] = field(default_factory=list)
+    incomplete: list[Incomplete] = field(default_factory=list)
+    body_template: str | None = None
+
+
+def _const_base(var: str) -> str:
+    base = re.sub(r"^random_", "", var).upper()
+    return base if re.match(r"[A-Z_]", base) else "V_" + base
+
+
+def list_const_name(var: str) -> str:
+    """`random_asset_code` -> `ASSET_CODES`; a name ending in S gets `_VALUES`."""
+    base = _const_base(var)
+    return base + "_VALUES" if base.endswith("S") else base + "S"
+
+
+def range_const_names(var: str) -> tuple[str, str] | None:
+    """`(<FIELD>_MIN, <FIELD>_MAX)` for a year or a count field, else None."""
+    base = _const_base(var)
+    lower = base.lower()
+    if "year" in lower or lower.endswith(COUNT_SUFFIXES):
+        return f"{base}_MIN", f"{base}_MAX"
+    return None
+
+
+def unique_consts(setters: list[Setter]) -> list[Setter]:
+    """Give every constant of a script its own name.
+
+    Two fields can map to one name (`status` and `status_value` both give
+    `STATUS_VALUES`); a clash gets `_2`, `_3`, ... in the setter that comes later, in its
+    statement and in the constants that refer to it.
+    """
+    taken: dict[str, str] = {}
+    out: list[Setter] = []
+    for setter in setters:
+        renames: dict[str, str] = {}
+        for name, literal in setter.consts:
+            new, n = name, 2
+            while new in taken and taken[new] != literal:
+                new, n = f"{name}_{n}", n + 1
+            renames[name] = new
+            taken[new] = literal
+        code, consts = setter.code, []
+        for name, literal in setter.consts:
+            for old, new in renames.items():
+                if old != new:
+                    pattern = rf"\b{re.escape(old)}\b"
+                    code = re.sub(pattern, new, code)
+                    literal = re.sub(pattern, new, literal)
+            consts.append((renames[name], literal))
+        out.append(Setter(setter.var, code, tuple(consts)))
+    return out
+
+
+def _list_seed(var: str, values: list[object]) -> tuple[str, tuple]:
+    unique = list(dict.fromkeys(json.dumps(v, ensure_ascii=True) for v in values))
+    name = list_const_name(var)
+    return f"pick({name})", ((name, "[" + ", ".join(unique) + "]"),)
+
+
+def _seed(
+    var: str,
+    item: Param | FieldSpec,
+    endpoint: Endpoint,
+    type_name: str,
+    allow_example: bool,
+    model_example: dict[str, object] | None = None,
+) -> tuple[str, tuple] | None:
+    """A value picked from a constant list or range the code supports, else None.
+
+    Precedence: every enum member, then a year or count range, then the one value
+    the code shows (docstring example, declared example, default). No value, no list.
+    """
+    if re.fullmatch(r"list\[.*\]", type_name):
+        return None
+    c = item.constraints
+    enum = c.get("enum")
+    if isinstance(enum, list) and enum:  # also a field typed as an Enum class
+        values = [v for v in enum if _known(v)]
+        if not values or "{{" in json.dumps(values, default=str):
+            return None
+        return _list_seed(var, values)
+    kind = KINDS.get(type_name.lower())
+    if kind not in ("str", "int"):
+        return None
+    names = range_const_names(var)
+    if kind == "int" and names and not any(k in c for k in ("enum", *RANGE_BLOCKERS)):
+        low, high = names
+        if "year" in low.lower():
+            consts = ((high, "new Date().getFullYear()"), (low, f"{high} - 20"))
+        else:
+            consts = ((low, "1"), (high, "10"))
+        return f"rnd({low}, {high})", consts
+    if not allow_example:
+        return None
+    res = fixed_value(item, endpoint, model_example)
+    right_type = (
+        isinstance(res.value, int) and not isinstance(res.value, bool)
+        if kind == "int"
+        else isinstance(res.value, str)
+    )
+    if (
+        res.origin in ("docstring", "example", "model example", "default")
+        and not res.todo
+        and right_type
+    ):
+        return _list_seed(var, [res.value])
+    return None
 
 
 def _body_vars(
-    gen: _Gen, fields: list, prefix: str, lines: list[str], names: list[str]
+    gen: _Gen,
+    fields: list,
+    prefix: str,
+    setters: list[Setter],
+    names: list[str],
+    seeding: tuple[Endpoint, dict[str, object] | None] | None = None,
 ) -> str:
     """One variable per body field; returns the Body tab JSON that refers to them.
 
@@ -632,7 +788,16 @@ def _body_vars(
         var = _var(prefix, name)
         if var in names:
             var = _var(prefix + "body_", name)
-        expr = (rest[0] if rest else None) or gen.value(
+        override = rest[0] if rest else None
+        item = rest[1] if len(rest) > 1 else None
+        seed = None
+        if seeding is not None and item is not None and not is_list:
+            allow = (
+                override is None
+                and not any(k in c for k in ("pattern", "min_length", "max_length"))
+            ) or (isinstance(override, str) and override.startswith('"'))
+            seed = _seed(var, item, seeding[0], type_name, allow, seeding[1])
+        expr = (seed[0] if seed else override) or gen.value(
             name, type_name, c, is_list, children, unexpanded
         )
         enum = c.get("enum")
@@ -645,32 +810,77 @@ def _body_vars(
             and KINDS.get(type_name.lower()) in TEXT_KINDS
         )
         value = expr if text else f"JSON.stringify({expr})"
-        lines.append(f"bru.setVar({json.dumps(var)}, {value});")
+        setters.append(
+            Setter(
+                var,
+                f"bru.setVar({json.dumps(var)}, {value});",
+                seed[1] if seed else (),
+            )
+        )
         names.append(var)
         ref = "{{" + var + "}}"
         rows.append(f"  {json.dumps(name)}: " + (f'"{ref}"' if text else ref))
     return "{\n" + ",\n".join(rows) + "\n}" if rows else "{}"
 
 
-def random_request(
-    endpoint: Endpoint, name_prefix: str = "random_", central: bool = False
-) -> RandomResult:
-    """One script for the whole request: parameter variables and the body object."""
+def filter_code(filters: list[str], names: list[str] | None = None) -> str:
+    """JS that picks one optional filter: sets `random_filter_name` and `_value`."""
+    real = names or [re.sub(r"^random_", "", v) for v in filters]
+    pairs = ", ".join(
+        f"[{json.dumps(n)}, bru.getVar({json.dumps(v)})]" for n, v in zip(real, filters)
+    )
+    return (
+        f"const [filterName, filterValue] = pick([{pairs}]);\n"
+        'bru.setVar("random_filter_name", filterName);\n'
+        'bru.setVar("random_filter_value", String(filterValue));'
+    )
+
+
+def param_setter(
+    spec: Param,
+    endpoint: Endpoint,
+    name_prefix: str = "random_",
+    seed_lists: bool = False,
+    gen: _Gen | None = None,
+) -> tuple[Setter, list[Incomplete]]:
+    """The `bru.setVar` statement for one query, path, header or form parameter."""
+    gen = gen or _Gen()
+    var = _var(name_prefix, spec.name)
+    seed = _seed(var, spec, endpoint, spec.type_name, True) if seed_lists else None
+    expr = seed[0] if seed else gen.value(spec.name, spec.type_name, spec.constraints)
+    setter = Setter(
+        var, f"bru.setVar({json.dumps(var)}, {expr});", seed[1] if seed else ()
+    )
+    return setter, gen.incomplete
+
+
+def random_parts(
+    endpoint: Endpoint, name_prefix: str = "random_", seed_lists: bool = False
+) -> RandomParts:
+    """Setter statements, request-only lines and filters for one random request."""
     gen = _Gen()
+    setters: list[Setter] = []
     lines: list[str] = []
     names: list[str] = []
     scalars = [p for p in endpoint.params if p.location == "body"]
+    model_example = (
+        endpoint.body.example
+        if endpoint.body is not None and isinstance(endpoint.body.example, dict)
+        else None
+    )
     for p in endpoint.params:
         if p.location in ("form", "body"):
             continue
-        var = _var(name_prefix, p.name)
-        lines.append(
-            f"bru.setVar({json.dumps(var)}, {gen.value(p.name, p.type_name, p.constraints)});"
-        )
-        names.append(var)
+        setter, _ = param_setter(p, endpoint, name_prefix, seed_lists, gen)
+        setters.append(setter)
+        names.append(setter.var)
+    optional = [p for p in endpoint.params if p.location == "query" and not p.required]
+    filters = [_var(name_prefix, p.name) for p in optional] if len(optional) > 1 else []
+    filter_names = [p.name for p in optional] if len(optional) > 1 else []
     template: str | None = None
+    seeding = (endpoint, model_example) if seed_lists else None
     if endpoint.body is not None and not endpoint.body.is_list and not scalars:
-        fields = [
+        fields: list[tuple] = [
             (
                 f.name,
                 f.type_name,
@@ -679,10 +889,11 @@ def random_request(
                 f.children,
                 f.unexpanded,
                 gen.field_expr(f, f.name),
+                f,
             )
             for f in endpoint.body.fields
         ]
-        template = _body_vars(gen, fields, name_prefix, lines, names)
+        template = _body_vars(gen, fields, name_prefix, setters, names, seeding)
     elif endpoint.body is not None:
         expr = gen.model(endpoint.body)
         if endpoint.body.is_list:
@@ -696,8 +907,25 @@ def random_request(
                 )
             )
     elif scalars:
-        fields = [
-            (p.name, p.type_name, p.constraints, False, None, False) for p in scalars
+        scalar_fields: list[tuple] = [
+            (p.name, p.type_name, p.constraints, False, None, False, None, p)
+            for p in scalars
         ]
-        template = _body_vars(gen, fields, name_prefix, lines, names)
-    return RandomResult(_wrap(lines, central), names, gen.incomplete, template)
+        template = _body_vars(gen, scalar_fields, name_prefix, setters, names, seeding)
+    return RandomParts(
+        unique_consts(setters), lines, filters, filter_names, gen.incomplete, template
+    )
+
+
+def random_request(
+    endpoint: Endpoint, name_prefix: str = "random_", central: bool = False
+) -> RandomResult:
+    """One script for the whole request: parameter variables and the body object."""
+    parts = random_parts(endpoint, name_prefix)
+    lines = [s.code for s in parts.setters] + parts.request_lines
+    return RandomResult(
+        _wrap(lines, central),
+        [s.var for s in parts.setters],
+        parts.incomplete,
+        parts.body_template,
+    )

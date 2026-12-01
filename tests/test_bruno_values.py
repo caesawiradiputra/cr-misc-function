@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent / "support"))
 
 import bruno_fixtures as fx  # noqa: E402
 from bruno_loader import load  # noqa: E402
+from bruno_node import run_pipeline  # noqa: E402
 
 MOCK = Path(__file__).parent / "support" / "bru_mock.js"
 needs_node = pytest.mark.skipif(
@@ -478,3 +479,177 @@ def test_shared_helpers_script_and_central_request_script_work_together(disc, va
     )
     runs = run_js(first + central.script, 30)
     assert all(r["vars"]["random_n"] in (1, 2, 3) for r in runs)
+
+
+# ---- folder scripts: parts, seeded lists, optional filters
+
+
+def doc_example(**values):
+    return "Example input parameter\n" + "".join(
+        f"  {k}: {v}\n" for k, v in values.items()
+    )
+
+
+def test_seeded_list_from_docstring_example(disc, vals):
+    p = disc.Param("asset_code", "query", "str", True)
+    ep = endpoint(disc, doc_example(asset_code="CODE-A"), [p])
+    parts = vals.random_parts(ep, seed_lists=True)
+    assert [s.var for s in parts.setters] == ["random_asset_code"]
+    assert parts.setters[0].consts == (("ASSET_CODES", '["CODE-A"]'),)
+    assert (
+        parts.setters[0].code == 'bru.setVar("random_asset_code", pick(ASSET_CODES));'
+    )
+
+
+def test_seeded_list_holds_every_enum_member_and_skips_double_brace_values(disc, vals):
+    both = disc.Param(
+        "kind", "query", "str", True, None, {"enum": ["CODE-A", "CODE-B"]}
+    )
+    parts = vals.random_parts(endpoint(disc, params=[both]), seed_lists=True)
+    assert parts.setters[0].consts == (("KINDS", '["CODE-A", "CODE-B"]'),)
+    bad = disc.Param("kind", "query", "str", True, None, {"enum": ["ok", "{{evil}}"]})
+    parts = vals.random_parts(endpoint(disc, params=[bad]), seed_lists=True)
+    assert parts.setters[0].consts == ()
+    assert "{{evil}}" not in parts.setters[0].code
+    assert [i.field for i in parts.incomplete] == ["kind"]
+
+
+def test_no_code_value_means_no_list(disc, vals):
+    p = disc.Param("region", "query", "str", True)
+    parts = vals.random_parts(endpoint(disc, params=[p]), seed_lists=True)
+    assert parts.setters[0].consts == ()
+    assert "pick([])" not in parts.setters[0].code and "TEST_" in parts.setters[0].code
+
+
+def test_seeding_is_off_by_default(disc, vals):
+    p = disc.Param("asset_code", "query", "str", True)
+    ep = endpoint(disc, doc_example(asset_code="CODE-A"), [p])
+    parts = vals.random_parts(ep)
+    assert parts.setters[0].consts == () and "CODE-A" not in parts.setters[0].code
+
+
+def test_year_and_count_ranges(disc, vals):
+    year = disc.Param("manufacturing_year", "query", "int", False)
+    count = disc.Param("item_count", "query", "int", False)
+    parts = vals.random_parts(endpoint(disc, params=[year, count]), seed_lists=True)
+    by = {s.var: s for s in parts.setters}
+    consts = dict(by["random_manufacturing_year"].consts)
+    assert consts["MANUFACTURING_YEAR_MAX"] == "new Date().getFullYear()"
+    assert consts["MANUFACTURING_YEAR_MIN"] == "MANUFACTURING_YEAR_MAX - 20"
+    assert by["random_manufacturing_year"].code == (
+        'bru.setVar("random_manufacturing_year", '
+        "rnd(MANUFACTURING_YEAR_MIN, MANUFACTURING_YEAR_MAX));"
+    )
+    assert [n for n, _ in by["random_manufacturing_year"].consts] == [
+        "MANUFACTURING_YEAR_MAX",
+        "MANUFACTURING_YEAR_MIN",
+    ]  # MIN is written from MAX, so MAX must be declared first
+    assert dict(by["random_item_count"].consts) == {
+        "ITEM_COUNT_MIN": "1",
+        "ITEM_COUNT_MAX": "10",
+    }
+    bounded = disc.Param("year", "query", "int", False, None, {"ge": 2000, "le": 2010})
+    parts = vals.random_parts(endpoint(disc, params=[bounded]), seed_lists=True)
+    assert parts.setters[0].consts == ()
+    enum = disc.Param("year", "query", "int", False, None, {"enum": [2019, 2020]})
+    parts = vals.random_parts(endpoint(disc, params=[enum]), seed_lists=True)
+    assert parts.setters[0].consts == (("YEARS", "[2019, 2020]"),)
+
+
+def test_list_const_names(vals):
+    assert vals.list_const_name("random_asset_code") == "ASSET_CODES"
+    assert vals.list_const_name("random_region") == "REGIONS"
+    assert vals.list_const_name("random_status") == "STATUS_VALUES"
+    assert vals.list_const_name("random_body_id") == "BODY_IDS"
+
+
+def test_filters_only_for_two_or_more_optional_query_params(disc, vals):
+    a = disc.Param("a", "query", "str", False)
+    b = disc.Param("b", "query", "str", False)
+    req = disc.Param("c", "query", "str", True)
+    hdr = disc.Param("h", "header", "str", False)
+    assert vals.random_parts(endpoint(disc, params=[req, a, b])).filters == [
+        "random_a",
+        "random_b",
+    ]
+    assert vals.random_parts(endpoint(disc, params=[req, a])).filters == []
+    assert vals.random_parts(endpoint(disc, params=[a, hdr])).filters == []
+
+
+@needs_node
+def test_filter_code_picks_one_filter(disc, vals):
+    a = disc.Param("a", "query", "str", False)
+    b = disc.Param("b", "query", "int", False, None, {"ge": 5, "le": 5})
+    parts = vals.random_parts(endpoint(disc, params=[a, b]))
+    script = vals.compose(
+        [], [s.code for s in parts.setters] + [vals.filter_code(parts.filters)], True
+    )
+    helpers = (
+        f"new Function('bru', 'req', {json.dumps(vals.HELPERS_SCRIPT)})(bru, req);\n"
+    )
+    runs = run_pipeline([helpers, script], iterations=40)
+    seen = set()
+    for run in runs:
+        v = run["vars"]
+        assert v["random_filter_name"] in ("a", "b")
+        assert v["random_filter_value"] == str(v["random_" + v["random_filter_name"]])
+        seen.add(v["random_filter_name"])
+    assert seen == {"a", "b"}
+
+
+def test_random_request_output_is_unchanged_without_seeding(disc, vals):
+    ps = [
+        disc.Param("code", "query", "str", True),
+        disc.Param("n", "query", "int", False, None, {"ge": 1, "le": 3}),
+    ]
+    ep = endpoint(disc, doc_example(code="CODE-A"), ps)
+    r = vals.random_request(ep, central=True)
+    assert r.script == (
+        "{\nconst { rnd, pick, chars, ALNUM, fake } = globalThis.__lib;\n"
+        'bru.setVar("random_code", "TEST_" + chars(rnd(0, 8), ALNUM));\n'
+        'bru.setVar("random_n", rnd(1, 3));\n}\n'
+    )
+    assert r.vars == ["random_code", "random_n"]
+
+
+def test_list_body_keeps_set_body_in_request_lines(disc, vals):
+    f = disc.FieldSpec("name", "str", True)
+    model = disc.ModelSpec("B", [f], disc.Source("a.py", 1), is_list=True)
+    ep = disc.Endpoint("POST", "/x", [], "h", None, disc.Source("a.py", 2), [], model)
+    parts = vals.random_parts(ep)
+    assert parts.setters == []
+    assert len(parts.request_lines) == 1
+    assert parts.request_lines[0].startswith("req.setBody(")
+
+
+def test_a_field_typed_as_an_enum_class_is_seeded_from_its_members(disc, vals):
+    p = disc.Param(
+        "region", "query", "Region", True, None, {"enum": ["NORTH", "SOUTH"]}
+    )
+    parts = vals.random_parts(endpoint(disc, params=[p]), seed_lists=True)
+    assert parts.setters[0].consts == (("REGIONS", '["NORTH", "SOUTH"]'),)
+
+
+@needs_node
+def test_constant_names_never_clash_or_start_with_a_digit(disc, vals):
+    a = disc.Param("status", "query", "str", True, None, {"enum": ["A"]})
+    b = disc.Param("status_value", "query", "str", True, None, {"enum": ["B"]})
+    c = disc.Param("1st", "query", "str", True, None, {"enum": ["C"]})
+    parts = vals.random_parts(endpoint(disc, params=[a, b, c]), seed_lists=True)
+    names = [n for s in parts.setters for n, _ in s.consts]
+    assert len(names) == len(set(names)) == 3
+    assert all(re.fullmatch(r"[A-Z_][A-Z0-9_]*", n) for n in names)
+    consts = [c for s in parts.setters for c in s.consts]
+    script = vals.compose(consts, [s.code for s in parts.setters], True)
+    run = run_pipeline([vals.HELPERS_SCRIPT, script])[0]
+    assert [run["vars"][s.var] for s in parts.setters] == ["A", "B", "C"]
+
+
+def test_a_non_numeric_example_on_an_int_field_is_not_seeded(disc, vals):
+    p = disc.Param("n", "query", "int", True)
+    ep = endpoint(disc, doc_example(n="abc"), [p])
+    parts = vals.random_parts(ep, seed_lists=True)
+    assert parts.setters[0].consts == () and "abc" not in parts.setters[0].code
+    q = disc.Param("n", "query", "int", True)
+    ok = vals.random_parts(endpoint(disc, doc_example(n="7"), [q]), seed_lists=True)
+    assert ok.setters[0].consts == (("NS", "[7]"),)
