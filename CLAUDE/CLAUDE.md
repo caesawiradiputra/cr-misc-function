@@ -113,16 +113,3 @@ transitioning (never silently), pick the transition by its target status, and sk
 when the ticket is already at or past it. Details: the "Jira Status Check" phase of
 `/generate-pr-message`. If a repo's workflow lacks these statuses, report the
 available transitions instead of guessing.
-
----
-
-## Ticket Handover
-
-If the main person on a ticket is away, whoever takes over must see where the change lives.
-The `handover` skill keeps an inventory of the platforms and objects a ticket touches in two
-files: `release/<TICKET>/docs/HANDOVER.md` (committed) and `scratch/<TICKET>/handover.state.json`
-(ignored, posting bookkeeping). Recording is silent: when a plan names an object, when an artifact
-for it is written or edited, or when the user reports applying a change. Posting is proposed at
-`/commit` (after the commit), `/generate-pr-message` (both PRs) and `/handover`, only when the
-inventory changed, as one Jira comment edited in place after the user's OK. A merge is not a
-trigger and the Jira description is never edited. Secrets are never recorded.
