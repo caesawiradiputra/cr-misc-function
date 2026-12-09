@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Version: 0.1.0 · Updated: 2026-12-01
+Version: 0.1.0 · Updated: 2026-12-09
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
