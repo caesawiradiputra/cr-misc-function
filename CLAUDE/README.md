@@ -50,21 +50,10 @@ CLAUDE/
 │   ├── pipeline.md                 ← /pipeline
 │   ├── handover.md                 ← /handover
 │   ├── generate-pr-message.md      ← /generate-pr-message
-│   ├── refactor-python.md          ← /refactor-python
-│   ├── refactor-repositories.md    ← /refactor-repositories
-│   ├── validate-lint-config.md     ← /validate-lint-config
 │   ├── create-readme.md            ← /create-readme
-│   ├── create-confluence-docs.md   ← /create-confluence-docs
-│   ├── generate-cde.md             ← /generate-cde
-│   ├── update-cde.md               ← /update-cde
-│   ├── generate-cde-spreadsheet.md ← /generate-cde-spreadsheet
 │   ├── setup-workspace.md          ← /setup-workspace
-│   └── <name>.md (x9)              ← "runs on Opus" wrappers that invoke a skill with
-│                                       model: opus: /brainstorming, /writing-plans,
-│                                       /systematic-debugging, /receiving-code-review,
-│                                       /feature-dev-opus, /security-review-opus,
-│                                       /spec-to-backlog, /formal-document-review,
-│                                       /extract-session-preferences
+│   └── extract-session-preferences.md ← "runs on Opus" wrapper around the
+│                                       extract-session-preferences-core skill
 ├── skills/                         ← Global skills (shared — identical on both OSes)
 ├── statusline-command.sh           ← Shared — identical on both OSes
 ├── mcp-servers.json                ← Shared — just the mcpServers key, never the full .claude.json
@@ -176,30 +165,13 @@ Some commands accept arguments: `/command-name <argument>`
 | `/generate-pr-message` | Generate PR messages + release folder for a branch deployment | `/generate-pr-message 1.2.0 "requirement text"` |
 | `/clean-gone` | Delete local branches whose remote was deleted ([gone]), incl. worktrees | `/clean-gone` |
 | `/pipeline` | Board of open tickets by stage (Jira, git, logbook) with the next step and flags | `/pipeline` |
-| `/handover` | Update the ticket handover inventory and propose the Jira handover comment | `/handover` |
-
-### Code Quality
-
-| Command | Description | Usage |
-| --- | --- | --- |
-| `/refactor-python` | Refactor Python code while preserving behavior | `/refactor-python app/services/order_service.py` |
-| `/refactor-repositories` | Apply mandatory repository class structure | `/refactor-repositories repositories/mssql/order_repo.py` |
-| `/validate-lint-config` | Validate and sync ruff.toml + mypy.ini | `/validate-lint-config update` |
+| `/handover` | Build or refresh the ticket handover inventory and propose the Jira handover comment (on request only) | `/handover` |
 
 ### Documentation
 
 | Command | Description | Usage |
 | --- | --- | --- |
 | `/create-readme` | Create or update README.md | `/create-readme` |
-| `/create-confluence-docs` | Generate Confluence-ready doc hierarchy | `/create-confluence-docs obligor api` |
-
-### Data Governance (CDE)
-
-| Command | Description | Usage |
-| --- | --- | --- |
-| `/generate-cde` | Mode A: Build enterprise CDE registry from scratch | `/generate-cde` |
-| `/update-cde` | Mode B: Incremental CDE registry updates | `/update-cde add payment settlement CDE` |
-| `/generate-cde-spreadsheet` | Generate CDE TSV files (Registry + Lineage + Usage) | `/generate-cde-spreadsheet onboarding` |
 
 ### Workspace
 
@@ -209,12 +181,14 @@ Some commands accept arguments: `/command-name <argument>`
 
 ### Runs on Opus
 
-Thin wrappers (`model: opus`) that invoke a plugin or global skill on the
-strongest model. The underlying skill does the work; the wrapper just pins
-the model.
-
 | Command | Invokes |
 | --- | --- |
+| `/extract-session-preferences` | Extract durable preferences from the current session (runs `extract-session-preferences-core` on Opus) |
+
+Other superpowers skills (`brainstorming`, `writing-plans`, `systematic-debugging`,
+`receiving-code-review`) are called directly, with no wrapper command.
+
+--- | --- |
 | `/brainstorming` | Explore intent, requirements and design before implementation |
 | `/writing-plans` | Turn a spec into a multi-step implementation plan |
 | `/systematic-debugging` | Root-cause a bug before proposing fixes |
@@ -238,7 +212,7 @@ description. You can also call them by name.
 | `upgrade-python-version` | Move a project to a newer Python (e.g. 3.8 → 3.11): minimal dependency bumps, syntax-only rewrites, structure check, upgrade guide |
 | `jira-ticket-kickoff` | Start or resume work on a ticket: fetch the requirement, sync `dev`, create the branch + `release/<TICKET>/` folder |
 | `jira-in-da-sync` | Daily intake sweep over the source boards (`IN`, plus other boards in any status): clone assigned tickets that have no `PROJ` link (old ones are only listed), keep a checkpoint per board so later runs skip checked tickets, then remind which `PROJ` tickets still sit in Backlog / To Do / Data Analysis. State lives in `~/.claude/state/jira-in-da-sync.json` |
-| `handover` | Keep a per-ticket inventory of the platforms and objects a change touches (`release/<TICKET>/docs/HANDOVER.md`) and post it as one Jira comment after your OK; includes the `handover.py` helper |
+| `handover` | On request, build a per-ticket inventory of the platforms and objects a change touches (`release/<TICKET>/docs/HANDOVER.md`) and post it as one Jira comment after your OK; includes the `handover.py` helper |
 | `bast-generator` | Create a BAST handover page in Confluence from a ticket and its release folder |
 | `bast-learn` | Learn a repo's BAST conventions from its older pages |
 | `graphify-setup` | Set up Graphify (code knowledge graph) safely in a repo or every child repo of an umbrella folder: `.graphifyignore` with secret patterns, `graphify-out/` in `.gitignore`, AST-only build with no LLM and no hooks, adds a marked "Code graph (Graphify)" section to the repo's `CLAUDE.md` so Claude uses it, optional cross-repo merge |
@@ -248,12 +222,7 @@ description. You can also call them by name.
 | `bruno-collection` | Generate and maintain one Bruno API collection per repo from a FastAPI repo's code: a fixed and a random request per endpoint, `LOCAL`, `DEV` and `PROD` environments (secrets empty), an optional per-environment token workflow, an OKF `docs/` bundle, add-only `sync`, user-owned external requests that survive a reset, and a read-only `scan` for plain-text secrets that never prints a value. Random values look real where the schema gives an example (a `fake` library in the collection script: uuid, KTP, names, phone, dates), for a test service only. Includes the `bruno_collection.py` helper. Output goes to your Bruno folder (`/mnt/c/Users/<WINDOWS_USERNAME>/Documents/bruno/`) via `--out` or `BRUNO_COLLECTIONS_DIR`. Design: `docs/superpowers/specs/2026-11-02-bruno-collection-design.md` |
 | `okf-writer` | Create, update or lint an Open Knowledge Format bundle (concept files with provenance, `index.md`, `log.md`); includes the `okf_lint.py` checker. See `docs/guidelines/OKF-OPEN-KNOWLEDGE-FORMAT.md` |
 | `umbrella-review` | Run from an umbrella folder of child repos (or one repo): what the last work was per repo, branches never merged or tested (stalled, cancelled, forgotten), README and CLAUDE.md drift against releases and PRs to `dev` (the `Version:` line convention), pending items and a dated report; read-only, never fetches, never reads secrets or package folders (a Python collector enforces the allow-lists, tested with canaries in `tests/test_umbrella_review.py`) |
-| `confluence-ops-docs` | Business/ops documentation for Confluence derived from a codebase |
-| `documentation_auditor` | Audit docstrings and comments |
-| `logging_auditor` | Audit logging strategy and log quality |
-| `process-skill-auditor` | Audit how a skill or agent was used in a session |
 | `extract-session-preferences-core` | Distill durable preferences from a session into memory / `CLAUDE.md`, keeping a cross-session evidence ledger in `~/.claude/preference-registry/` (CSV files plus the `registry.py` helper shipped with the skill; the data is personal and not part of this template; see the skill's `REGISTRY.md`). The `/extract-session-preferences` command runs it on Opus; the skill carries `-core` so its name doesn't clash with the command |
-| `formal_document_reviewer` | Review formal documents (EN/ID) for unusual or high-impact terms |
 
 ---
 
@@ -262,18 +231,8 @@ description. You can also call them by name.
 Commands that accept `$ARGUMENTS` use whatever text you type after the command name:
 
 ```text
-/refactor-python app/utils/data_utils.py
-                 ^^^^^^^^^^^^^^^^^^^^^^^^ → $ARGUMENTS
-```
-
-```text
-/validate-lint-config update
-                      ^^^^^^ → $ARGUMENTS (action: validate/update/sync/check-only)
-```
-
-```text
-/update-cde add CDE-PAY-006 for settlement method in payments context
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ → $ARGUMENTS
+/generate-pr-message 1.2.0 "requirement text"
+                     ^^^^^^^^^^^^^^^^^^^^^^^^ → $ARGUMENTS
 ```
 
 If no arguments are given, the command will ask for the required context.
@@ -302,6 +261,6 @@ To override or extend global commands for a specific project, create a local `.c
 your-project/
 ├── .claude/
 │   └── commands/
-│       └── refactor-python.md   ← overrides global /refactor-python for this project
+│       └── commit.md            ← overrides global /commit for this project
 └── CLAUDE.md                    ← project-specific always-on instructions
 ```
