@@ -251,3 +251,93 @@ def test_same_action_path_with_two_methods_is_reported_not_overwritten(disc, idn
         "GET /orders/export",
         "POST /orders/export",
     }
+
+
+# ---- sub-folders for routes of one tag that need different value sets
+
+
+def codes(disc):
+    return [disc.Param("code", "query", "str", True)]
+
+
+def folders(idn, eps, group=True):
+    return {p.identity: p.folder for p in idn.plan(eps, state(idn), group=group).add}
+
+
+def test_two_routes_with_same_prefix_and_params_get_sub_folders(disc, idn):
+    eps = [
+        make(disc, "GET", "/x/a", ["catalog"], params=codes(disc)),
+        make(disc, "GET", "/x/b", ["catalog"], params=codes(disc)),
+    ]
+    got = idn.plan(eps, state(idn), group=True)
+    assert {p.identity: p.folder for p in got.add} == {
+        "GET /x/a": "catalog/a",
+        "GET /x/b": "catalog/b",
+    }
+    fixed = got.add[0].fixed_name
+    assert got.add[0].files[0] == f"catalog/a/{fixed}.yml"
+
+
+def test_different_params_stay_in_the_tag_folder(disc, idn):
+    eps = [
+        make(disc, "GET", "/x/a", ["catalog"], params=codes(disc)),
+        make(disc, "GET", "/x/b", ["catalog"], params=[disc.Param("id", "query")]),
+    ]
+    assert set(folders(idn, eps).values()) == {"catalog"}
+
+
+def test_param_tail_single_route_and_other_prefix_stay_flat(disc, idn):
+    ids = [disc.Param("id", "path")]
+    tail = [
+        make(disc, "GET", "/x/{id}", ["catalog"], params=ids),
+        make(disc, "GET", "/y/{id}", ["catalog"], params=ids),
+    ]
+    assert set(folders(idn, tail).values()) == {"catalog"}
+    one = [make(disc, "GET", "/x/a", ["catalog"], params=codes(disc))]
+    assert folders(idn, one) == {"GET /x/a": "catalog"}
+    apart = [
+        make(disc, "GET", "/x/a", ["catalog"], params=codes(disc)),
+        make(disc, "GET", "/y/b", ["catalog"], params=codes(disc)),
+    ]
+    assert set(folders(idn, apart).values()) == {"catalog"}
+
+
+def test_get_and_post_on_one_segment_share_one_sub_folder(disc, idn):
+    eps = [
+        make(disc, m, p, ["catalog"], params=codes(disc))
+        for m, p in (("GET", "/x/a"), ("POST", "/x/a"), ("GET", "/x/b"))
+    ]
+    assert folders(idn, eps) == {
+        "GET /x/a": "catalog/a",
+        "POST /x/a": "catalog/a",
+        "GET /x/b": "catalog/b",
+    }
+
+
+def test_group_false_keeps_every_endpoint_in_the_tag_folder(disc, idn):
+    eps = [
+        make(disc, "GET", "/x/a", ["catalog"], params=codes(disc)),
+        make(disc, "GET", "/x/b", ["catalog"], params=codes(disc)),
+    ]
+    assert set(folders(idn, eps, group=False).values()) == {"catalog"}
+
+
+def test_grouping_ignores_what_the_collection_already_holds(disc, idn):
+    eps = [
+        make(disc, "GET", "/x/a", ["catalog"], params=codes(disc)),
+        make(disc, "GET", "/x/b", ["catalog"], params=codes(disc)),
+    ]
+    known = idn.DocEntry("GET /x/a", "handler", idn.signature(eps[0]), [])
+    got = idn.plan(eps, state(idn, docs=[known]), group=True)
+    assert {p.identity: p.folder for p in got.add} == {"GET /x/b": "catalog/b"}
+
+
+def test_segment_is_made_windows_safe_and_case_variants_share_a_folder(disc, idn):
+    eps = [
+        make(disc, "GET", "/x/con", ["catalog"], params=codes(disc)),
+        make(disc, "GET", "/x/Fast", ["catalog"], params=codes(disc)),
+        make(disc, "POST", "/x/fast", ["catalog"], params=codes(disc)),
+    ]
+    got = folders(idn, eps)
+    assert got["GET /x/con"] == "catalog/_con"
+    assert got["GET /x/Fast"] == got["POST /x/fast"] == "catalog/fast"
