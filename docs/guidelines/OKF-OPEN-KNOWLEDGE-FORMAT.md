@@ -63,8 +63,8 @@ There is also an optional `type: Attested Computation` for runnable definitions 
 | `SKILL.md` files | Do not convert | Claude Code requires its own frontmatter (`name`, `description`). OKF's `type` is not a replacement. Keep skills as they are. |
 | `commands/*.md` | Do not convert | Same: they follow the Claude Code command format. |
 | Global and repo `CLAUDE.md` | Keep, but link to a bundle | They are instructions loaded every session. Put long reference knowledge in a bundle and point to its `index.md`, so it is loaded only when needed. |
-| System and pipeline documentation (`confluence-ops-docs` output) | **Good fit** | Each table, node, workflow, API or business rule is a concept with a `resource`, `sources` and a freshness date. The skill could emit an OKF bundle in the repo, then publish pages from it. |
-| CDE registry (`/generate-cde`, `/update-cde`) | **Good fit** | One concept per critical data element, with `resource` pointing at the table or column, `sources` for lineage, and `verified` for a data owner's sign-off. Better provenance than a spreadsheet. |
+| System and pipeline documentation | **Good fit** | Each table, node, workflow, API or business rule is a concept with a `resource`, `sources` and a freshness date. Write an OKF bundle in the repo, then publish pages from it. |
+| CDE registry | **Good fit** | One concept per critical data element, with `resource` pointing at the table or column, `sources` for lineage, and `verified` for a data owner's sign-off. Better provenance than a spreadsheet. |
 | `release/<TICKET>/CHANGELOG.md` | Keep | It is a per-release record in a fixed shape that other tooling reads. OKF's `log.md` is similar but not a replacement. |
 | `docs/guidelines/*.md` (standards) | Partial | Worth adding `status` and `stale_after`-style fields for freshness; no need for a full bundle. |
 | Preference registry (CSV) | Keep CSV, borrow vocabulary | It is a ledger of rows with counters and a lifecycle, not a set of documents. Borrow the actor convention (`human:<id>`), the trust idea (explicit versus inferred evidence) and `status` wording. See section 6. |

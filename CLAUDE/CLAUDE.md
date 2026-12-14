@@ -44,15 +44,9 @@ Moved to `~/.claude/docs/docker-image-ci.md`. Read it before creating or changin
   work branch, and my uncommitted file was staged by mistake.)
 - **Type hints**: Match project Python version — check `pyproject.toml` first
 - **Docs version line**: `README.md` and `CLAUDE.md` of every repo carry one
-  line near the top, `Version: x.y.z · Updated: YYYY-MM-DD`. When a branch is
-  ready for a PR to `dev`, and at every release or deploy, update both files
-  (at least the version and the date, even when nothing else changed), so their
-  last edit stays close to the point the work counts as done. `x.y.z` is the
-  repo's release version (the `pyproject.toml` version, or the image tag); a
-  repo with no version starts at `0.1.0`. The `umbrella-review` skill flags a
-  missing line, a version that differs from the manifest, and docs older than
-  the last release. (Added 2026-11-13: finished work was handed over for
-  testing and then forgotten, and the docs had not moved with it.)
+  line near the top, `Version: x.y.z · Updated: YYYY-MM-DD`; update both when a
+  branch is ready for a PR to `dev` and at every release or deploy. Details:
+  `~/.claude/docs/docs-version-line.md` (read it at those moments).
 
 ---
 
@@ -74,22 +68,16 @@ Moved to `~/.claude/docs/data-lake-conventions.md`. Read it before working on da
 
 ## Claude Tooling
 
-- **Helper scripts under `~/.claude` must run on the WSL system `python3` (3.9)
-  and on 3.10+.** Avoid 3.10-only syntax (`X | None` in runtime-evaluated
-  positions, `zip(strict=...)`, `match`) or add `from __future__ import
-  annotations`, and verify on both (`uv run --python 3.9 python ...` and
-  `--python 3.12`) before calling a change done. This is for personal tooling;
-  project code follows that project's own `pyproject.toml`. (Added 2026-10-14,
-  logbook helper: it failed on `str | None` under the system 3.9.)
-- **Mirror `~/.claude` changes into the `cr-misc-function` template.** When a
-  skill, command or `CLAUDE.md` under `~/.claude` is changed, make the same
-  change in the matching `CLAUDE/` file of `cr-misc-function` on the same
-  branch, replacing company-specific values with the placeholders listed in
-  `CLAUDE/README.md` (the repo is public). Leave it uncommitted unless asked.
-  If the template has already drifted from the live file, fix that too in the
-  same pass instead of only reporting it. Logbook data and real config values
-  never go into the repo. (Added 2026-10-14, seen in two repos: the user asked
-  to mirror a skill change and to update the template in the same branch.)
+Moved to `~/.claude/docs/claude-tooling.md`. Read it before changing anything under `~/.claude`. Key rules: helper scripts must run on the system `python3` 3.9 and on 3.10+, and every `~/.claude` change is mirrored (uncommitted, placeholders for company values) into the matching `CLAUDE/` file of `cr-misc-function`.
+
+---
+
+## Session Hygiene
+
+Moved to `~/.claude/docs/session-hygiene.md`. Read it at the end of a unit of work (commit,
+PR, passed check) and when the topic changes. Key rules: one session per task, compact only
+at a pause, and at those moments give one line with the definition of done for the user to
+confirm before the session is closed.
 
 ---
 
@@ -125,16 +113,3 @@ transitioning (never silently), pick the transition by its target status, and sk
 when the ticket is already at or past it. Details: the "Jira Status Check" phase of
 `/generate-pr-message`. If a repo's workflow lacks these statuses, report the
 available transitions instead of guessing.
-
----
-
-## Ticket Handover
-
-If the main person on a ticket is away, whoever takes over must see where the change lives.
-The `handover` skill keeps an inventory of the platforms and objects a ticket touches in two
-files: `release/<TICKET>/docs/HANDOVER.md` (committed) and `scratch/<TICKET>/handover.state.json`
-(ignored, posting bookkeeping). Recording is silent: when a plan names an object, when an artifact
-for it is written or edited, or when the user reports applying a change. Posting is proposed at
-`/commit` (after the commit), `/generate-pr-message` (both PRs) and `/handover`, only when the
-inventory changed, as one Jira comment edited in place after the user's OK. A merge is not a
-trigger and the Jira description is never edited. Secrets are never recorded.

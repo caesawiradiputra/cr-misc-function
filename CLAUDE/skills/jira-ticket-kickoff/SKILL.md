@@ -1,6 +1,6 @@
 ---
 name: jira-ticket-kickoff
-description: Set up or resume a working session for a change, whether or not it has a JIRA ticket. With a ticket ID (e.g. "set up a session for PROJ-1234", "start work on PROJ-1234", "resume PROJ-1234"; or an Initiation-board key like "IN-3322", which is first cloned into a PROJ ticket and linked back), fetches and analyzes the requirement via the Atlassian MCP tools, then either syncs dev and creates the fea/fix branch + release/<TICKET-ID>/ folder (fresh) or checks out the existing branch and gives a progress recap (resume, if one already exists). Without a ticket - a quick fix, refactor, tuning, or other own-initiative change, often pasted directly into the prompt as a brief description or spec - skips the JIRA fetch, asks a few targeted clarifying questions to fill the gaps, then does the same branch/release-folder setup keyed by a slug instead of a ticket ID. Use this whenever the user gives a bare ticket ID, asks to start/resume/kick off ticket work, or describes an ad-hoc change (fix/refactor/tuning/etc.) they want to start working on - even without a ticket and even if they don't spell out all the steps.
+description: "Set up or resume a working session for a change, whether or not it has a JIRA ticket. With a ticket ID (e.g. \"set up a session for PROJ-1234\", \"start work on PROJ-1234\", \"resume PROJ-1234\"; or an Initiation-board key like \"IN-3322\", which is first cloned into a PROJ ticket and linked back), fetches and analyzes the requirement via the Atlassian MCP tools, then either syncs dev and creates the fea/fix branch + release/<TICKET-ID>/ folder (fresh) or checks out the existing branch and gives a progress recap (resume, if one already exists). Also gathers reference context (older releases, scratch, DDL, scripts, DataWorks pipelines, Airflow DAGs, docs) for the change into scratch/<TICKET-ID>/: for a new/create ask it looks for similar work to match, for an update ask it looks for the existing artifact to change and asks the user when none is found. Without a ticket - a quick fix, refactor, tuning, or other own-initiative change, often pasted directly into the prompt as a brief description or spec - skips the JIRA fetch, asks a few targeted clarifying questions to fill the gaps, then does the same branch/release-folder setup keyed by a slug instead of a ticket ID. Use this whenever the user gives a bare ticket ID, asks to start/resume/kick off ticket work, or describes an ad-hoc change (fix/refactor/tuning/etc.) they want to start working on - even without a ticket and even if they don't spell out all the steps."
 ---
 
 # JIRA Ticket Kickoff
@@ -237,16 +237,6 @@ Present a short summary: what the ticket asks for, the acceptance criteria, anyt
 
 Then invoke `superpowers:brainstorming`, using this summary (plus any pasted extra context from Step 0) as the seed intent. Don't produce an implementation plan yet — that's `superpowers:writing-plans`, later.
 
-### Step 6a-iv: Create the handover inventory
-
-For Jira-key tickets (Path A, and Path B when the file is missing), create the handover inventory once the branch exists and skip it when `release/<TICKET-ID>/docs/HANDOVER.md` already exists. Path C (slug) does not run it.
-
-```bash
-python3 ~/.claude/skills/handover/handover.py init --ticket <TICKET-ID> --branch <branch>
-```
-
-`HANDOVER.md` records the platforms and objects the ticket touches so a replacement can take over; the `handover` skill keeps it current and posts it to Jira only after the user's OK.
-
 ## Path B: Resume in-progress JIRA work
 
 ### Step 4b: Check out the existing branch
@@ -263,7 +253,7 @@ If `scratch/<TICKET-ID>/CONTEXT.md` doesn't exist, run Step 6a-iii first. If it 
 
 ### Step 6b: Progress recap instead of brainstorming
 
-First read `release/<TICKET-ID>/docs/HANDOVER.md` (the handover inventory) and show its objects and notes, plus the result of `python3 ~/.claude/skills/handover/handover.py check --ticket <TICKET-ID>`, so a person taking over the ticket sees where the work lives before the git recap below.
+If `release/<TICKET-ID>/docs/HANDOVER.md` exists (written by `/handover`), show its objects and notes first, so a person taking over the ticket sees where the work lives before the git recap below.
 
 ```powershell
 git log origin/dev..HEAD --oneline

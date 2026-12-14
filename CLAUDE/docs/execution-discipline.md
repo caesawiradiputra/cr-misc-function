@@ -89,14 +89,23 @@ already known to be wrong.
   pipeline's own SQL in the same repo had been addressing those identical
   tables as `project.table` all along. Three tables silently reported MISSING
   while holding data; the working reference was in the repo the whole time.)
-- **Before concluding a git branch or ref doesn't exist, fetch first.** Local
-  branch listings can be stale — `git branch -a` only shows what's already
-  been fetched, not what actually exists on the remote. Run `git fetch --all
-  --prune` (or at least `git fetch <remote>`) before declaring a branch
-  absent or unavailable. (Added 2026-09-04, a lakehouse-platform repo
-  session: told the user "there's no develop branch" after checking only
-  local refs; `origin/develop` existed the whole time but had never been
-  fetched in this clone.)
+- **Before saying something doesn't exist or hasn't happened, check the source
+  that would show it.** If you did not check, say "not checked", never "not seen"
+  or "missing".
+  - Git refs: `git fetch --all --prune` first, then list (`git branch -a` only
+    shows what is already fetched).
+  - CI runs: `gh run list --workflow <file>` for every workflow the change
+    involves, not only the one already open.
+  - Images and tags: the registry or `git ls-remote --tags origin`; a workflow
+    run name is not proof of the pushed tag.
+  - PRs and ticket status: `gh pr view` or Jira; deployment dates: the CAB
+    register.
+
+  (Added 2026-09-04, a lakehouse-platform repo session: told the user "there's
+  no develop branch" after checking only local refs; `origin/develop` existed
+  the whole time but had never been fetched in this clone. Broadened 2026-11-09,
+  PROJ-1901: called the `1.0.0` image build unconfirmed after listing only
+  `sync-dags.yml` runs; the `docker-image.yml` run had succeeded.)
 - **Stick to the established focus root in a multi-root workspace.** Every
   folder under `C:\Users\<WINDOWS_USERNAME>\Documents\Repo\` is a non-git umbrella
   containing the real git repos one level down (each with its own

@@ -199,7 +199,7 @@ are hidden and a banner names the reason.
 
 ```bash
 python3 ~/.claude/skills/logbook/logbook.py cab                    # per-ticket view and data quality
-python3 ~/.claude/skills/logbook/logbook.py cab --ticket DA-1234   # one ticket with its CAB history
+python3 ~/.claude/skills/logbook/logbook.py cab --ticket PROJ-1234   # one ticket with its CAB history
 python3 ~/.claude/skills/logbook/logbook.py cab --show-unlinked    # rows with no ticket key
 ```
 
@@ -263,7 +263,7 @@ session (Monday and Wednesday), or when asked.
 4. **Write the email in Bahasa Indonesia, friendly but still polite, not stiff** (short sentences,
    no "Dengan hormat" or "Hormat saya"), technical terms (deployment, PAT, CAB, production, BAST)
    in English as in the Markdown Style rule. **Refer to the request by the SRF (the IN ticket),
-   never the DA ticket**: `SRF IN-3338` plus the title with the `SRF -` prefix and DA key removed. Greet
+   never the DA ticket**: `SRF IN-1234` plus the title with the `SRF -` prefix and DA key removed. Greet
    with `Dear @<name>,` (no Bapak/Ibu, so no gender is guessed). `<name>` is the requester's name as
    the GWS (Google Workspace) display name when a Google directory lookup is available. Without one,
    take the fullest name from `getPeopleInfo` (`name`, Atlassian account of the BAST `Requester
@@ -280,18 +280,18 @@ session (Monday and Wednesday), or when asked.
 5. Show the email as plain text (subject line, then body) in the chat, and mention the BAST link
    and the To/CC the user may want (the requester; the BAST lists `Email User` and `Email PMO`,
    which are left to the user because they are often empty). After the user is happy with it, run
-   `cab-notify --mark DA-1234` (the DA key, which is what the register is indexed by) so the ticket
+   `cab-notify --mark PROJ-1234` (the PROJ key, which is what the register is indexed by) so the ticket
    is not offered again until its dates change. Nothing is written to the register, the BAST or
    Jira, and nothing is sent.
 
 Shape of the email (adapt the wording, keep it this short):
 
 ```text
-Subjek: Jadwal Deployment dan PAT - SRF IN-3338 <judul>
+Subjek: Jadwal Deployment dan PAT - SRF IN-1234 <judul>
 
 Dear @<nama requester>,
 
-SRF IN-3338 (<judul>) sudah disetujui di CAB tanggal <tanggal CAB>.
+SRF IN-1234 (<judul>) sudah disetujui di CAB tanggal <tanggal CAB>.
 Ini jadwalnya:
 
 - Deployment: Kamis, 10 September 2026, pukul 18:00 WIB
@@ -306,7 +306,7 @@ Detail perubahan ada di BAST: <link>
 Terima kasih.
 ```
 
-Catch-up variant: replace the opening and the first bullet with `SRF IN-3338 (<judul>) sudah
+Catch-up variant: replace the opening and the first bullet with `SRF IN-1234 (<judul>) sudah
 di-deploy pada <tanggal>.` and keep the PAT line.
 
 ## Recheck (`/logbook check`)
@@ -366,14 +366,14 @@ so ask the user what to add.
 ## Commands
 
 ```bash
-python3 ~/.claude/skills/logbook/logbook.py add --ticket PROJ-1234 --repo da-negative-list \
+python3 ~/.claude/skills/logbook/logbook.py add --ticket PROJ-1234 --repo <repo> \
   --type fea --task "Added X so Y" --status "Testing" \
   --notes "Decided to keep the old key: downstream reports join on it"
 python3 ~/.claude/skills/logbook/logbook.py check --since 2026-10-05   # CSV vs git/PRs vs Jira cache (reports only)
 python3 ~/.claude/skills/logbook/logbook.py rename <slug> PROJ-1234   # a slug that later got a Jira key (rows, archive, cache)
 python3 ~/.claude/skills/logbook/logbook.py migrate-statuses --dry-run   # one-off: old git-step words to the Jira stage words (--resolve TICKET=Status for rows it cannot decide)
 python3 ~/.claude/skills/logbook/logbook.py pipeline          # board of open tickets by stage (read-only)
-python3 ~/.claude/skills/logbook/logbook.py cab-notify        # tickets needing a deployment notice email (--mark DA-1234 after drafting, --all to list drafted ones too)
+python3 ~/.claude/skills/logbook/logbook.py cab-notify        # tickets needing a deployment notice email (--mark PROJ-1234 after drafting, --all to list drafted ones too)
 python3 ~/.claude/skills/logbook/logbook.py week              # current ISO week
 python3 ~/.claude/skills/logbook/logbook.py week --week 2026-W41
 python3 ~/.claude/skills/logbook/logbook.py sync              # copy CSVs if they changed
