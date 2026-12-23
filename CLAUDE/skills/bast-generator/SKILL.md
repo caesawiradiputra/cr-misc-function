@@ -78,7 +78,7 @@ Anything the repo docs and files cannot answer is written into that row as `⚠ 
 
 ### 5. Build the Scenario Test rows
 
-Engineer-owned. Infer from the release folder (for example, a change to an S1 variable gets "Generate Payload to S1"; a schema change gets a row that verifies the schema). Put the user (`atlassianUserInfo`) in the PIC cell. Leave Capture Screen empty. If nothing can be inferred, leave the section empty rather than inventing scenarios.
+Engineer-owned. Infer from the release folder and write each row in the terms of this ticket's own pipeline (its tables, columns, nodes, steps or DAG tasks). Examples: a change to an S1 variable gets a row that runs the batch and checks that variable in the S1 input and the rule result; a schema change gets a row that verifies the schema. Never reuse a scenario name from another team's flow: a name such as "Generate Payload to S1" belongs to one specific flow, not to other pipelines. Put the user (`atlassianUserInfo`) in the PIC cell. Leave Capture Screen empty. If nothing can be inferred, leave the section empty rather than inventing scenarios.
 
 ### 6. Preview
 
