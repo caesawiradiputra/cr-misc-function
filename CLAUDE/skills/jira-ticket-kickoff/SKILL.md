@@ -1,6 +1,6 @@
 ---
 name: jira-ticket-kickoff
-description: "Set up or resume a working session for a change, whether or not it has a JIRA ticket. With a ticket ID (e.g. \"set up a session for PROJ-1234\", \"start work on PROJ-1234\", \"resume PROJ-1234\"; or an Initiation-board key like \"IN-3322\", which is first cloned into a PROJ ticket and linked back), fetches and analyzes the requirement via the Atlassian MCP tools, then either syncs dev and creates the fea/fix branch + release/<TICKET-ID>/ folder (fresh) or checks out the existing branch and gives a progress recap (resume, if one already exists). Also gathers reference context (older releases, scratch, DDL, scripts, DataWorks pipelines, Airflow DAGs, docs) for the change into scratch/<TICKET-ID>/: for a new/create ask it looks for similar work to match, for an update ask it looks for the existing artifact to change and asks the user when none is found. Without a ticket - a quick fix, refactor, tuning, or other own-initiative change, often pasted directly into the prompt as a brief description or spec - skips the JIRA fetch, asks a few targeted clarifying questions to fill the gaps, then does the same branch/release-folder setup keyed by a slug instead of a ticket ID. Use this whenever the user gives a bare ticket ID, asks to start/resume/kick off ticket work, or describes an ad-hoc change (fix/refactor/tuning/etc.) they want to start working on - even without a ticket and even if they don't spell out all the steps."
+description: "Set up or resume a working session for a change, with or without a JIRA ticket. With a ticket ID (\"set up a session for PROJ-1234\", \"start work on PROJ-1234\", \"resume PROJ-1234\"; an Initiation-board key like \"IN-3322\" is first cloned into a PROJ ticket) it fetches the requirement via the Atlassian MCP tools, then syncs dev and creates the fea/fix branch plus release/<TICKET-ID>/ (fresh) or checks out the existing branch and recaps progress (resume). It also gathers reference context into scratch/<TICKET-ID>/. Without a ticket (a quick fix, refactor or tuning pasted as a description) it asks a few clarifying questions and sets up the branch and release folder keyed by a slug. Use whenever the user gives a bare ticket ID, asks to start, resume or kick off ticket work, or describes an ad-hoc change to start on."
 ---
 
 # JIRA Ticket Kickoff
@@ -29,55 +29,11 @@ Every URL goes out as a Markdown link, `[text](https://full-url)`, never as a ba
 
 ## Step 0b: Resolve an `IN-` ticket to its `PROJ-` clone
 
-Requesters submit an SRF on the Initiation board (`IN`). Once it's approved, the engineer clones it into their own working board (`PROJ`) and works from the clone. When the user hands over an `IN-` key, do that clone automatically instead of asking them to do it by hand. Jira has no clone API, so "clone and move" here means: create a new `PROJ` issue carrying the `IN-` ticket's content, and link it back the way Jira's own Clone does. The `IN-` ticket itself is never moved or edited.
-
-1. **Fetch the `IN-` ticket**: `getJiraIssue` with the same parameters as Step 1 (`view: "full"`, markdown), so `issuelinks`, description, and attachment metadata come back.
-2. **Look for an existing clone first.** Scan `issuelinks` for any `PROJ-\d+` key (normally the "Cloners" link, but accept any link type to a `PROJ-` ticket). If one exists, say so ("IN-3322 is already cloned as PROJ-1850") and continue with that `PROJ-` key. Never create a second clone. If several `PROJ-` links exist and it's unclear which is the live one, ask.
-3. **Check it's approved.** Look at the `IN-` ticket's status. If it doesn't clearly read as approved (e.g. still awaiting approval, rejected, cancelled), stop and ask the user before creating anything. The user said they clone after approval, so an unapproved status is a signal to double-check, not to proceed silently.
-3b. **Check for a duplicate someone else already made.** Teammates also create `PROJ` tickets from `IN-` tickets by hand, and those may not be linked as clones (often only "relates to"), or may not be linked yet. Before creating anything, search `PROJ` regardless of assignee: `searchJiraIssuesUsingJql` with `project = PROJ AND (issue in linkedIssues("IN-3322") OR (created >= -3d AND summary ~ "<distinctive words of the IN summary>")) ORDER BY created DESC` (fields `summary`, `status`, `creator`, `created`, `assignee`, `issuelinks`). If a candidate exists, show it (key, creator, created, status, link type) and ask the user whether to use it or still create a clone. Never create a second ticket silently. (Added 2026-10-16: a clone was created, and a teammate created another ticket for the same `IN-` ticket the next morning; the second one was cancelled as the duplicate.) The same search is worth repeating when the first PR for the ticket is opened, since a duplicate can appear after the clone.
-4. **Create the clone** with `createJiraIssue`, project `PROJ`:
-   - `summary`: `SRF - ` followed by the `IN-` summary, trimmed of leading/trailing whitespace (IN summaries sometimes start with a space). E.g. `IN-3322` " Update customer onboarding flow" → `SRF - Update customer onboarding flow`. No "CLONE - " prefix. If the summary already starts with `SRF - `, don't double it.
-   - `description`: the `IN-` description, and end it with a line `Cloned from [IN-3322](https://<ATLASSIAN_SITE>.atlassian.net/browse/IN-3322)` (using the real key). Every other mention of the `IN-` key in text you write into the clone ("Refs IN-3322", "SRF attachments live on IN-3322", a status note) is a link in the same form (see "Writing links" above), never the bare key.
-   - Issue type: map from the `IN-` type to the closest `PROJ` type. Use `listJiraProjectIssueTypesMetadata` for `PROJ` if the name doesn't exist there; ask if genuinely ambiguous.
-   - `priority` and `labels`: copy when the `PROJ` project accepts them; drop and mention any that are rejected.
-   - `assignee`: the current user (the `IN-` ticket's assignee accountId, or `atlassianUserInfo`). `createJiraIssue` silently ignores an assignee argument (verified with IN-3322 → PROJ-1869: the clone came back unassigned), so set it afterwards with `editJiraIssue` `fields: {"assignee": {"accountId": "..."}}`. Also note `createJiraIssue` takes `issueType`, not `issueTypeName`.
-   - Do not copy attachments. This MCP can't download attachment bytes, so tell the user which files exist on the `IN-` ticket and that they need to be re-attached on the `PROJ-` clone by hand if the team wants them there.
-5. **Link the clone back.** Call `listJiraIssueLinkTypes` once to confirm the clone link type's exact name (Jira's default is `Cloners`, "clones" / "is cloned by"), then `createJiraIssueLink` (via `executeWrite`) with `inwardIssue` = the new `PROJ-` key and `outwardIssue` = the `IN-` key, so it reads "PROJ-xxxx clones IN-xxxx". If the link fails, the clone still exists: report both facts and give the user the key. Don't create a second clone to retry.
-6. **Report in one visible line**: `Cloned IN-3322 → PROJ-1850 (linked as clones)`, or `Reused existing clone PROJ-1850`, plus the attachment note if relevant.
-7. **Continue as a normal `PROJ-` kickoff.** Run Step 1 against the `PROJ-` key. Step 1b will find the `IN-` ticket through the clone link, so it stays the reconciliation source for later requirement updates. Then Step 2 onward as usual. A fresh clone has no branch, so it is Path A.
+Requesters submit an SRF on the Initiation board (`IN`); once approved, the engineer clones it into the `PROJ` board and works from the clone. Do the clone automatically: fetch the `IN-` ticket, reuse an existing `PROJ-` clone if linked, check approval status, search for a duplicate a teammate made, then create the clone, set the assignee, link it back as "clones" and report in one line. Never create a second clone. Follow the full procedure in `references/in-clone.md`, then continue the whole flow against the `PROJ-` key (a fresh clone has no branch, so it is Path A).
 
 ## Step 1: Fetch and analyze the JIRA ticket
 
-Do this before any git decision — the branch slug/type in Path A and the acceptance-criteria comparison in Path B both depend on it.
-
-Call `mcp__plugin_atlassian_atlassian__getJiraIssue` with:
-- `cloudId`: `"<ATLASSIAN_SITE>.atlassian.net"` (the site hostname — try this directly first; only fall back to `getAccessibleAtlassianResources` if the call fails)
-- `issueIdOrKey`: the ticket ID
-- `view`: `"full"` — **not** the `fields` array. Verified 2026-09-28 against the live tool schema: on this tool, `fields` only accepts custom-field IDs (e.g. `"customfield_10010"`), not standard field names — passing `["summary", "description", "issuetype", ...]` there does not fetch what it looks like it would. The `view` levels aren't interchangeable either: `"compact"` (the default) and `"evidence"` both omit `description` and `attachment` entirely — confirmed by direct testing, a live fetch under `view: "evidence"` returned no `description`/`attachment` keys at all, while `issuelinks` was present. Only `view: "full"` reliably returns everything this skill needs.
-- `responseContentFormat`: `"markdown"`
-
-The `comment` field this tool returns is a count only (`{"total": N}`), never comment bodies, at any view level — use `listJiraIssueComments` if actual comment text is ever needed (not required by the extraction below).
-
-From the response, extract summary/title, issue type, description, acceptance criteria (parsed out of the description body), status, priority, labels. Everything you claim later must trace back to a field in this response — don't infer requirements that aren't there.
-
-**On attachments — this MCP cannot retrieve or read attachment content, PDF or otherwise.** The `attachment` field only returns metadata: filename, size, and upload date. There's no Atlassian MCP tool here that downloads attachment bytes (the generic `fetch` tool only resolves Jira/Confluence ARIs, not attachment content URLs), and don't try routing an attachment URL through a generic web-fetch tool either — it needs Jira auth that tool won't have, and a failed or blank fetch there is easy to mistake for "nothing's there." Requirement content can live in an attached PDF/doc just as easily as in the description field, so treat attachment metadata as something to track and diff, the same way Step 1b tracks linked tickets: record filename + size + date for every attachment on both the `PROJ-` ticket and any linked `IN-` ticket, and if that list ever changes from what's on file, that's a signal worth surfacing even though the content itself is opaque to you.
-
-### Step 1b: Check related tickets — the requirement may live elsewhere
-
-A ticket assigned to the user (`PROJ-` prefix) is often a slice of a bigger initiative tracked under a different prefix (commonly `IN-`), and the `IN-` ticket is sometimes where the requirement actually gets updated — the `PROJ-` ticket's own description can go stale without anyone editing it. Don't skip this just because the `PROJ-` ticket's description looks complete; the whole risk is that it looks complete but isn't current.
-
-This step must always end with a visible, explicit line of output — either the related tickets found, or a plain statement that none were found. Never let it fall through silently: a silent skip is indistinguishable from "the check ran and found nothing," which is precisely the failure mode this step exists to prevent.
-
-- Look for an `issuelinks` key in the Step 1 response.
-  - **Key absent entirely** (not even `"issuelinks": []`) — don't assume this means "no links." It's ambiguous between "genuinely no links" and "the field wasn't returned." This should be rare with `view: "full"` (which has consistently returned `issuelinks` as an array, even empty, in testing) — but if it happens, re-fetch once with `fields: ["*all"]` (a separate, still-supported mechanism on this tool, distinct from `view`) to check for certain before concluding either way, then say explicitly which it was ("no linked tickets" vs. "issuelinks came back empty even with `*all` — worth checking directly in the JIRA UI").
-  - **Key present with entries** — read the linked issue keys from it.
-  - **Key present but empty (`[]`)** — genuinely no linked tickets; state that plainly and move on.
-- For any linked key matching `IN-\d+`, fetch it too via `getJiraIssue` (same `view`/`responseContentFormat` as Step 1).
-- Compare its description/comments against the `PROJ-` ticket's description:
-  - If the `IN-` ticket has requirement detail the `PROJ-` ticket lacks, or appears to supersede/contradict something in the `PROJ-` ticket, treat the `IN-` ticket as authoritative for that part and **say so explicitly** — don't silently merge the two into one description and don't pick one to discard quietly.
-  - If they're consistent, note that alignment briefly rather than staying silent about it.
-- Other linked tickets (other `PROJ-`s, "duplicates", "blocks", etc.) — just list the keys/relationship for awareness, don't fetch them, unless the user asks.
-- If there are multiple `IN-` links and it's unclear which is the live one, ask the user instead of guessing.
+Call `getJiraIssue` with `cloudId` `"<ATLASSIAN_SITE>.atlassian.net"`, `view: "full"` (the only view that returns `description` and `attachment`; the `fields` array takes only custom-field IDs) and `responseContentFormat: "markdown"`. Extract summary, type, description, acceptance criteria, status, priority and labels, and record attachment metadata (filename, size, date) for the ticket and any linked `IN-` ticket: attachment content cannot be read by this MCP. **Step 1b** then checks `issuelinks` and reconciles any linked `IN-` ticket, and must always end with a visible "found" or "none found" line. Details, including the `*all` re-fetch and the comment limitation: `references/fetch-and-related.md`.
 
 ## Step 2: Check whether a branch for this ticket already exists
 
@@ -124,14 +80,7 @@ git checkout -b <branch-name> dev
 
 ### Step 6a: Scaffold the release folder
 
-```powershell
-New-Item -ItemType Directory -Path "release\<TICKET-ID>\ddl"    -Force
-New-Item -ItemType Directory -Path "release\<TICKET-ID>\data"   -Force
-New-Item -ItemType Directory -Path "release\<TICKET-ID>\config" -Force
-New-Item -ItemType Directory -Path "release\<TICKET-ID>\docs"   -Force
-```
-
-Only folders — no `CHANGELOG.md` yet (`/generate-pr-message` creates/updates that later). Write the fetched requirement into `release/<TICKET-ID>/docs/requirement.md`:
+Create `release/<TICKET-ID>/` with `ddl/`, `data/`, `config/` and `docs/` (`mkdir -p`). Only folders — no `CHANGELOG.md` yet (`/generate-pr-message` creates/updates that later). Write the fetched requirement into `release/<TICKET-ID>/docs/requirement.md`:
 
 ```markdown
 # <TICKET-ID>: <Summary>
@@ -158,78 +107,9 @@ Only folders — no `CHANGELOG.md` yet (`/generate-pr-message` creates/updates t
 <one line per attachment, per ticket: `<TICKET-ID>: <filename> (<size>, added <date>)`. "None" if a ticket has no attachments. This list is the baseline Path D diffs future rechecks against — a PDF/doc can carry requirement content this skill can't read, so a changed filename, size, or count later is itself the signal, even without knowing what's inside.>
 ```
 
-### Step 6a-i: Ensure the gitignored scratch folder exists
+### Step 6a-i to 6a-iii: Scratch folder, local Jira folder, reference context
 
-For temporary per-ticket files the user wants to hand over (e.g. the DDL of a source table, sample data, exported schemas), use `scratch/` at the repo root: `scratch/<category>/` holds the existing production state shared by all tickets, and `scratch/<TICKET-ID>/` holds this ticket's `CONTEXT.md`, samples and (later) its changes in dev form (see "Release and Scratch Folders" in the global `CLAUDE.md`). Make sure `scratch/` is in the repo's `.gitignore` (add it if missing, with a short comment) and verify with `git check-ignore -v scratch/<TICKET-ID>` before creating `scratch/<TICKET-ID>/`. Tell the user the path. Read from it on request; never commit or copy its contents into `release/` without asking, since anything worth shipping should be written as a proper file under `release/<TICKET-ID>/`.
-
-### Step 6a-ii: Ensure the local Jira documents folder exists
-
-The user keeps each ticket's SRF PDFs and other supporting files outside the repo, in `Documents/Work/{Domain}/Jira/{TICKET-ID} - {Jira Title}/`. Create it for a new ticket so there's a place to drop the files (also run this in Path B if it's missing):
-
-- **Base path**: WSL/bash `/mnt/c/Users/<WINDOWS_USERNAME>/Documents/Work/`; native Windows `C:\Users\<WINDOWS_USERNAME>\Documents\Work\`.
-- **`{Domain}`**: the existing folder under `Work/` that matches the repo's umbrella folder (e.g. a repo in the `billing` umbrella maps to a `Billing` domain folder). Look at what exists under `Work/` and match; if none clearly matches, ask rather than inventing a new domain folder.
-- **`{Jira Title}`**: the ticket summary as it stands in PROJ (so it includes the `SRF - ` prefix for clones), with characters Windows forbids (`\ / : * ? " < > |`) replaced by a space or dropped, and repeated spaces collapsed. Example: `PROJ-1869 - SRF - Update customer onboarding flow`.
-- Check whether a folder starting with `{TICKET-ID}` already exists under `{Domain}/Jira/` first; if so, use it and don't create a second one.
-- Create the folder with a `docs` subfolder (`mkdir -p`). Tell the user its path and that this is where to drop the SRF PDFs.
-
-When the user says PDFs have been added there, read them locally. The Read tool's PDF mode needs `pdftoppm`, which isn't installed here, so use `uv run --with pypdf python` with `pypdf.PdfReader(...).pages[i].extract_text()` and collapse whitespace with `re.sub(r'\s+', ' ', text)` (the raw text comes out one word per line). Record what the PDF says in `requirement.md` as an appended dated section. Table-layout PDFs may lose structure, so say so if a table looks garbled.
-
-### Step 6a-iii: Gather reference context into `scratch/<TICKET-ID>/`
-
-Before brainstorming, collect what already exists that relates to this change, so the design matches the repo's earlier work instead of starting from a blank page. The index goes into `scratch/<TICKET-ID>/CONTEXT.md` (gitignored, one folder per ticket), and the out-of-repo objects are looked up in, or requested into, `scratch/<category>/`. Run this in Path A, in Path B only if `scratch/<TICKET-ID>/CONTEXT.md` is missing, and in Path C keyed by the slug (`scratch/<slug>/`). Never in Path D.
-
-**1. Classify the ask** from the ticket summary and description (the pasted text in Path C): **create/new** (new variable, table, field, pipeline, DAG, script) or **update/modify** (change, adjust, fix, extend, deprecate something that exists). Say which in one line. If it is genuinely mixed or unclear, ask.
-
-**2. Search** with keywords taken from the ticket: variable, table, column and field names, pipeline or DAG names, the feature noun. Look in, in this order:
-
-- `release/*/` of older tickets in this repo (`ddl/`, `docs/`, `config/`, `data/`, `CHANGELOG.md`), plus `git log --all --oneline -i --grep=<keyword>` to find the ticket that touched it
-- `sql_scripts/` (`variables/`, `migrations/`, `database_setup/`) and the app code that the ticket touches
-- `scratch/<category>/` (`ddl/`, `dataworks/`, `flink/`, ...), the shared existing production state, and other tickets' `scratch/<TICKET-ID>/` folders
-- sibling repos under the same umbrella folder (e.g. `<repo>-consumer`): pipelines, DataWorks nodes, Airflow DAGs, DDL
-- the local `Documents/Work/{Domain}/Jira/` folders of related older tickets (SRF PDFs, exports)
-
-Prefer `Grep`/`Glob` and `git log` over reading whole directories. Report what you searched, even when nothing matched.
-
-**3. Act on the class:**
-
-- **Create/new**: show the closest similar items found (path, ticket, one line on why it's similar) and **ask** whether the user has a reference or similar work in mind, since they may know one the search can't see. If a reference exists (found or named), read it and note the conventions to match: naming, file layout, DDL style, variable SQL shape, `rule_type`/`return_type`, release-folder contents, DataWorks/DAG structure. If nothing is found and the user has none, say so plainly and continue; don't invent a reference.
-- **Update/modify**: search for the existing artifact to be changed (the current variable row/SQL, DDL, pipeline node, DAG, script). If found, show it and confirm it is the right one. If **not found, ask the user** for it (path, paste, or a DataWorks/DB export) before designing anything. Never reconstruct the "current state" from guesswork.
-
-**4. Check and save only what lives outside the repo**, following the "Release and Scratch Folders" layout in the global `CLAUDE.md`. Anything already in git (older `release/` files, `app/`, `sql_scripts/`, the sibling repos) is read from git and listed in `CONTEXT.md` under "Repo sources to read"; it is not copied. For every out-of-repo object the change touches (a table DDL, a DataWorks node, a Flink job), look in `scratch/<category>/` (`ddl/<engine>/`, `dataworks/<workspace>/`, `flink/`): if it is there, use it; if not, **ask the user to provide the existing production version** and create an empty `PROVIDE_<name>` placeholder in that category folder, listed under Gaps. Do not recreate it from git history or guesses. The ticket folder `scratch/<TICKET-ID>/<category>/` is for the changes only, written later in their dev form (see "Working order for a change" in the global `CLAUDE.md`); at kickoff it holds `CONTEXT.md` and any samples the user supplies (`docs/`). An item with no `scratch-changelog` comment is exactly as the user provided it; releases add that comment when they promote a change into the category folder. Check `scratch/` first and don't overwrite a file already there (see the global "check state before writing" rule). Skip secrets (`.env`, credentials, tokens, vault files), and say so if one would have been relevant.
-
-Write `scratch/<TICKET-ID>/CONTEXT.md` as the index:
-
-```markdown
-# Context for <TICKET-ID>
-
-**Mode:** create | update
-**Searched:** <locations and keywords>
-
-## Files
-
-| File in scratch | Original location | Why it's relevant |
-| --- | --- | --- |
-| scratch/ddl/postgres/example.sql | live production database export | current table DDL to alter |
-| scratch/<TICKET-ID>/ddl/postgres/001_alter_example.sql | written for this ticket | the dev form of the change |
-
-## Repo sources to read (not copied)
-
-<paths in git that matter, e.g. `release/PROJ-1234/ddl/`, `app/models/`>
-
-## Conventions to match
-
-<bullets, create mode only; "None found" if there is no reference>
-
-## Dev assumptions
-
-<what differs between production and dev in the change files; filled when the dev form is written>
-
-## Gaps
-
-<`PROVIDE_*` placeholders the user still needs to fill, one row each with what to put in it; "None" if complete>
-```
-
-Tell the user the folder path and list the gaps. Carry the findings, including the conventions and gaps, into the Step 7a/7c summary and the brainstorming seed. Anything that should ship is still written fresh under `release/<TICKET-ID>/`, not copied out of scratch without asking.
+Do these three in order, following `references/scratch-and-context.md`: (i) make sure `scratch/` is gitignored and create `scratch/<TICKET-ID>/`; (ii) create the local `Documents/Work/{Domain}/Jira/{TICKET-ID} - {Jira Title}/docs` folder (base path `/mnt/c/Users/<WINDOWS_USERNAME>/Documents/Work/` on WSL, `C:\Users\<WINDOWS_USERNAME>\Documents\Work\` on Windows; reuse a folder that already starts with the ticket ID, and tell the user where to drop SRF PDFs); (iii) gather reference context: classify the ask as create or update, search `release/`, `sql_scripts/`, `scratch/`, sibling repos and the Jira docs folders, ask for a reference (create) or for the existing artifact when none is found (update), request any missing out-of-repo production object with a `PROVIDE_<name>` placeholder in `scratch/<category>/`, and write `scratch/<TICKET-ID>/CONTEXT.md`. Run (iii) in Path A, in Path B only when `CONTEXT.md` is missing, and in Path C keyed by the slug; never in Path D. Carry the findings into the brainstorming seed.
 
 ### Step 7a: Summarize and brainstorm — don't jump to a plan
 
@@ -300,12 +180,7 @@ git checkout -b <type>/<slug> dev
 
 ### Step 6c: Scaffold the release folder, keyed by slug
 
-```powershell
-New-Item -ItemType Directory -Path "release\<slug>\ddl"    -Force
-New-Item -ItemType Directory -Path "release\<slug>\data"   -Force
-New-Item -ItemType Directory -Path "release\<slug>\config" -Force
-New-Item -ItemType Directory -Path "release\<slug>\docs"   -Force
-```
+Create `release/<slug>/` with `ddl/`, `data/`, `config/` and `docs/`.
 
 Write `release/<slug>/docs/spec.md` (not `requirement.md` — there's no JIRA source, so don't imply there is one):
 
@@ -330,45 +205,7 @@ Present the working spec (pasted description + your clarifying answers) as a sho
 
 ## Path D: Recheck requirement only
 
-For when you're already deep into a ticket — possibly in another repo's session entirely — and just want to know whether the requirement moved, without redoing the branch checkout or the full commit recap. This is the cheap, repeatable way to answer "did anything change," and it's safe to run as many times as you want: it never touches git and never overwrites what's already recorded.
-
-### Step 1d: Confirm there's something to recheck against
-
-Look for `release/<TICKET-ID>/docs/requirement.md`. If it doesn't exist, there's no prior snapshot to diff against — tell the user and fall back to Step 1/Path A instead (this is effectively a first kickoff, not a recheck).
-
-### Step 2d: Re-fetch fresh
-
-Run Step 1 and Step 1b exactly as written — always a live re-fetch, never trust a cached read, since a stale check is the whole failure mode being fixed here.
-
-### Step 3d: Diff against what's recorded
-
-Compare the freshly-fetched `PROJ-` description and any linked `IN-` ticket content against what's currently written in `requirement.md`'s Description / Related Tickets sections. Call out plainly:
-- What's new or changed (and where — the `PROJ-` ticket itself, or the linked `IN-` ticket)
-- What's unchanged
-- Anything that now reads as a conflict with work already committed on the branch (worth a quick `git log`/`git diff` glance if the drift looks substantial — but that's a targeted look, not the full Step 6b recap)
-
-### Step 3d-ii: Diff the attachment list — a required step, not an optional extra
-
-This is its own checkpoint, not a footnote to Step 3d: Path D exists because a description-level diff alone already missed a real drift once (an updated requirement that only showed up in an attachment). Skipping this half of the comparison reproduces that exact failure. Every Path D run must end with an explicit line about attachments — never leave it out of the report just because the description-level diff already found something else to talk about.
-
-Diff the freshly-fetched `attachment` metadata (on both the `PROJ-` ticket and any linked `IN-` ticket) against `requirement.md`'s Attachments section:
-- **`requirement.md` has no Attachments section** (it predates this skill revision, or was never scaffolded with one) — don't skip the check because there's nothing to compare against. Report the current attachment list as a first-time baseline instead, say so explicitly, and add the section via Step 4d so the next recheck has something real to diff.
-- **Count, filenames, or dates changed** — since attachment content is opaque to this skill, don't try to guess what changed inside the file. Say plainly which attachment(s) are new/changed/removed and on which ticket, and ask the user to open it and check manually, or paste the relevant updated content directly.
-- **Unchanged** — say so anyway, in one line. A recheck that mentions nothing about attachments is indistinguishable from one that forgot to check them.
-
-### Step 4d: Record the drift, don't silently overwrite
-
-If there's drift — in the description, a linked ticket, or the attachment list — ask whether to append a dated section to `requirement.md`:
-
-```markdown
-## Requirement Update — <date>
-
-<what changed and where it came from (PROJ- ticket edit, linked IN- ticket, or an attachment that needs manual review) — include a refreshed Attachments list if it changed>
-```
-
-Append only — never edit or delete the original Description/Acceptance Criteria/Related Tickets/Attachments sections. That original text is the record of what the requirement said when the branch was created; the point of Path D is to layer updates on top where they're visible, not to quietly rewrite history. If there's no drift at all, just say so — no file changes needed.
-
-No branch operations, no brainstorming hand-off — this path ends at reporting the drift (and the update note, if the user wants it recorded).
+For "did the requirement move?" when you are already deep into a ticket. It never touches git and never overwrites what is recorded. Needs `release/<TICKET-ID>/docs/requirement.md` (without it, fall back to Step 1 / Path A). Steps: re-fetch live (Step 1 and 1b), diff the description and linked `IN-` ticket against `requirement.md`, **always** diff the attachment list and end with an explicit attachment line, then offer to append a dated `## Requirement Update` section (append only, never edit the original sections). Full procedure: `references/recheck.md`. No branch operations and no brainstorming hand-off.
 
 ## Logbook
 
@@ -383,17 +220,10 @@ transition by its target status, and skip when the ticket is already at or past 
 
 ## Pre-completion checklist
 
-- [ ] Path chosen correctly: recheck phrasing → Path D; ticket ID present (not a recheck) → JIRA path (A or B); absent + change described directly → Path C
-- [ ] `IN-` key given: Step 0b ran first: existing `PROJ-` clone checked for before creating, and a same-scope `PROJ` ticket made by someone else searched for (step 3b) and shown to the user if found; approval status checked; at most one clone created and linked back; attachments not copied and the user told; then the rest of the flow ran against the `PROJ-` key
-- [ ] Path A/B: ticket data fetched via the Atlassian MCP tool — nothing in the summary invented
-- [ ] Path A/B/D: fetched with `view: "full"` (not the `fields` array — that only accepts custom-field IDs on this tool, not standard field names); Step 1b produced a visible "found" or "none found" statement — never a silent skip; an absent `issuelinks` key was double-checked with `fields: ["*all"]` before being read as "no links"; any linked `IN-` ticket fetched and reconciled against the `PROJ-` ticket, with agreement/conflict called out explicitly rather than silently merged
-- [ ] Path A/B: attachment metadata (filename/size/date) recorded in `requirement.md`'s Attachments section for the `PROJ-` ticket and any linked `IN-` ticket — never attempted to read attachment content, since no tool here can retrieve it
-- [ ] Path A: existing-branch check ran before any dev sync; working tree was clean before the sync script ran; branch type/slug derived from JIRA data
-- [ ] Path A/B: local `Documents/Work/{Domain}/Jira/{TICKET-ID} - {Title}/docs` folder checked for (reused if a `{TICKET-ID}` folder already exists) or created, and the user told where to drop the SRF PDFs
-- [ ] Path A/B/C: reference context step ran: ask classified as create or update and stated; searched release/, sql_scripts/, scratch/, sibling repos and Jira docs folders, and said what was searched; create mode asked about a reference and noted conventions to match; update mode found the existing artifact or asked the user for it; every out-of-repo object the change touches found in `scratch/<category>/` or requested from the user with a `PROVIDE_` placeholder (never rebuilt from guesses), `scratch/<TICKET-ID>/CONTEXT.md` written, nothing overwritten, no secrets copied; findings carried into the brainstorming seed
-- [ ] Path B: dev/master untouched; existing `release/<TICKET-ID>/` contents left alone; recap grounded in actual `git log`/`git diff` output; linked `IN-` ticket re-checked for drift since the branch was created
-- [ ] Path C: clarifying questions asked and answered *before* branching; `spec.md` (not `requirement.md`) written from the assembled spec; type/slug confirmed with the user, not assumed
-- [ ] Path D: re-fetched live rather than reasoning from memory; drift (if any) diffed against the existing `requirement.md`, not just re-summarized from scratch; attachment list diffed too, with any count/filename/date change flagged for manual review rather than guessed at; any update appended, original sections left untouched; no git or folder operations performed
-- [ ] Links: every URL and every ticket key in text written to a file, a Jira description or comment, or a PR body is a Markdown link (`[PROJ-1234](https://<ATLASSIAN_SITE>.atlassian.net/browse/PROJ-1234)`); none left bare (see "Writing links")
-- [ ] Session ends at a brainstorming discussion (Path A/C), a progress check-in (Path B), or a drift report (Path D) — never at a plan or code change
-- [ ] Logbook row proposed (Path A/B/C) and written only after the user's OK; none for Path D
+- [ ] Path chosen correctly (recheck → D; ticket ID → A or B; no ticket → C); an `IN-` key ran Step 0b first, with at most one clone
+- [ ] Ticket data came from the Atlassian MCP (`view: "full"`), nothing invented; Step 1b printed a "found" or "none found" line; attachment metadata recorded, never read
+- [ ] Path A: branch check before the dev sync, clean tree before the sync script; Path B: dev/master and existing `release/<TICKET-ID>/` untouched, recap grounded in `git log` and `git diff`
+- [ ] Path A/B/C: reference context step ran, `CONTEXT.md` written, nothing overwritten, no secrets copied; Path C asked its clarifying questions before branching and wrote `spec.md`, not `requirement.md`
+- [ ] Path D: live re-fetch, attachment list diffed, updates appended only, no git or folder operations
+- [ ] Every URL and ticket key written to a file, Jira text or PR body is a Markdown link (see "Writing links")
+- [ ] Session ends at a brainstorming discussion (A/C), a check-in (B) or a drift report (D), never at a plan or code change; logbook row proposed after A/B/C and written only after the user's OK
