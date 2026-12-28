@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Ticket handover inventory: where a ticket's work lives, for whoever takes over.
 
-Two files per ticket, both under the repository:
-  release/<TICKET>/docs/HANDOVER.md        committed: branch, object table, notes
-  scratch/<TICKET>/handover.state.json     ignored: posting bookkeeping and links
-
+One committed file per ticket: release/<TICKET>/docs/HANDOVER.md (branch, object table, notes).
 The helper is local and never talks to Jira or to any platform. The model posts the Jira
 comment with the Atlassian tools after the user's OK (see the skill text).
 """
@@ -12,16 +9,12 @@ comment with the Atlassian tools after the user's OK (see the skill text).
 from __future__ import annotations
 
 import argparse
-import datetime as dt
-import hashlib
-import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
 
 PLATFORMS = [
     "DataWorks", "Hologres", "Hive", "MaxCompute", "Postgres", "MySQL", "Trino",
@@ -29,7 +22,7 @@ PLATFORMS = [
 ]  # fmt: skip
 ENVS = ["dev", "sit", "uat", "prod"]
 STATES = ["planned", "touched"]
-COLUMNS = ["Platform", "Locator", "Object", "Env", "State", "Plan", "Source"]
+COLUMNS = ["Platform", "Locator", "Object", "Env", "State", "Source"]
 TICKET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SECRET_RE = re.compile(
     r"(?i)\b(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)\b\s*[=:]\s*\S+"
@@ -75,10 +68,6 @@ def find_repo(repo: str | None = None) -> Path:
 
 def inventory_path(repo: Path, ticket: str) -> Path:
     return repo / "release" / validate_ticket(ticket) / "docs" / "HANDOVER.md"
-
-
-def state_path(repo: Path, ticket: str) -> Path:
-    return repo / "scratch" / validate_ticket(ticket) / "handover.state.json"
 
 
 def check_value(value: str, field: str, allow_secret_like: bool = False) -> str:
@@ -310,8 +299,8 @@ def cmd_add(
         if row_key(cells) == key:
             if state == "touched":
                 cells[4] = "touched"
-            if src and src not in split_list(cells[6]):
-                cells[6] = join_list([*split_list(cells[6]), src])
+            if src and src not in split_list(cells[5]):
+                cells[5] = join_list([*split_list(cells[5]), src])
             inv.lines[idx] = join_row(cells)
             save_inventory(repo, ticket, inv)
             return "updated"
@@ -319,7 +308,7 @@ def cmd_add(
     assert span is not None
     inv.lines.insert(
         span[1],
-        join_row([plat, loc, name, e, state, "-", join_list([src] if src else [])]),
+        join_row([plat, loc, name, e, state, join_list([src] if src else [])]),
     )
     save_inventory(repo, ticket, inv)
     return "added"
@@ -382,260 +371,34 @@ def cmd_show(repo: Path, ticket: str) -> str:
     return load_inventory(repo, ticket).dump()
 
 
-def load_objects_file(path: Path) -> list[dict[str, str]]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise HandoverError(f"cannot read the objects file {path}: {exc}") from exc
-    if not isinstance(data, list):
-        raise HandoverError("the objects file must be a JSON list of objects")
-    return data
-
-
-def cmd_plan_sync(
-    repo: Path,
-    ticket: str,
-    source: str,
-    objects: list[Any],
-    allow_empty: bool = False,
-) -> dict[str, int]:
-    """Reconcile one plan source: add what it names, drop planned rows it no longer names."""
-    src = normalise_path(repo, source)
-    if not objects and not allow_empty:
-        raise HandoverError(
-            "the objects list is empty; pass --allow-empty to remove its rows"
-        )
-    listed: dict[tuple[str, str, str, str], tuple[str, str, str, str]] = {}
-    for entry in objects:
-        if not isinstance(entry, dict) or not all(
-            isinstance(entry.get(k), str)
-            for k in ("platform", "locator", "object", "env")
-        ):
-            raise HandoverError(f"invalid object entry {entry!r}")
-        plat, loc, name, env = _clean_cells(
-            entry["platform"], entry["locator"], entry["object"], entry["env"], False
-        )
-        key = (plat.lower(), loc.lower(), name.lower(), env)
-        if key in listed:
-            raise HandoverError(f"duplicate object in the list: {name} ({loc}, {env})")
-        listed[key] = (plat, loc, name, env)
+def render(repo: Path, ticket: str, jira_status: str, date: str) -> str:
+    """The Jira comment text: objects by platform, branch and notes."""
     inv = load_inventory(repo, ticket)
-    rows, _ = inv.rows()
-    counts = {"added": 0, "kept": 0, "removed": 0}
-    deletions: list[int] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for idx, cells in rows:
-        key = row_key(cells)
-        plans = split_list(cells[5])
-        if key in listed:
-            seen.add(key)
-            if src not in plans:
-                cells[5] = join_list([*plans, src])
-                inv.lines[idx] = join_row(cells)
-            counts["kept"] += 1
-        elif src in plans:
-            plans.remove(src)
-            if cells[4] == "planned" and not plans:
-                deletions.append(idx)
-                counts["removed"] += 1
-            else:
-                cells[5] = join_list(plans)
-                inv.lines[idx] = join_row(cells)
-    for idx in sorted(deletions, reverse=True):
-        del inv.lines[idx]
-    span = inv.table_span()
-    assert span is not None
-    new_rows = [
-        join_row([p, loc, name, env, "planned", join_list([src]), "-"])
-        for key, (p, loc, name, env) in listed.items()
-        if key not in seen
-    ]
-    inv.lines[span[1] : span[1]] = new_rows
-    counts["added"] = len(new_rows)
-    save_inventory(repo, ticket, inv)
-    return counts
-
-
-COMPACT_LIMIT = 25
-DEFAULT_STATE: dict[str, Any] = {
-    "comment_id": "", "posted_fingerprint": "", "posted_date": "",
-    "posting": {"state": "idle"}, "closed": False, "pr": "", "bast": "",
-}  # fmt: skip
-
-
-def load_state(repo: Path, ticket: str) -> dict[str, Any] | None:
-    path = state_path(repo, ticket)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise HandoverError(f"cannot read {path}: {exc}") from exc
-    merged = {**DEFAULT_STATE, **data}
-    merged["posting"] = data.get("posting") or {"state": "idle"}
-    return merged
-
-
-def save_state(repo: Path, ticket: str, state: dict[str, Any]) -> None:
-    write_atomic(
-        state_path(repo, ticket), json.dumps(state, indent=2, sort_keys=True) + "\n"
-    )
-
-
-def _state_or_default(repo: Path, ticket: str) -> dict[str, Any]:
-    return load_state(repo, ticket) or {**DEFAULT_STATE, "posting": {"state": "idle"}}
-
-
-def stable_lines(inv: Inventory, state: dict[str, Any], ticket: str) -> list[str]:
-    """The published body without the volatile date, status and footer lines."""
     rows = sorted(
         (cells for _, cells in inv.rows()[0]),
         key=lambda c: (c[0].lower(), norm(c[1]).lower(), norm(c[2]).lower(), c[3]),
     )
-    lines = [f"Handover inventory for {ticket} (edited in place)"]
-    if len(rows) > COMPACT_LIMIT:
-        counts: dict[str, int] = {}
-        for cells in rows:
-            counts[cells[0]] = counts.get(cells[0], 0) + 1
-        lines += ["", f"Objects: {len(rows)} (compact)"]
-        lines += [f"- {name}: {counts[name]}" for name in sorted(counts)]
-    else:
-        current = None
-        for cells in rows:
-            if cells[0] != current:
-                current = cells[0]
-                lines += ["", current]
-            lines.append(f"- {cells[2]} | {cells[1]} | {cells[3]} | {cells[4]}")
-    lines += [
-        "", f"Branch: {inv.branch()}",
-        f"PR: {state['pr'] or '-'}", f"BAST: {state['bast'] or '-'}",
-    ]  # fmt: skip
+    planned = sum(1 for c in rows if c[4] == "planned")
+    lines = [
+        f"Handover inventory for {ticket} (edited in place)",
+        f"Updated: {date}",
+        f"Status: {jira_status} | planned: {planned} | touched: {len(rows) - planned}",
+    ]
+    current = None
+    for cells in rows:
+        if cells[0] != current:
+            current = cells[0]
+            lines += ["", current]
+        lines.append(f"- {cells[2]} | {cells[1]} | {cells[3]} | {cells[4]}")
+    lines += ["", f"Branch: {inv.branch()}"]
     notes = inv.notes()
     if notes:
         lines += ["", "Notes:", *notes]
     lines += ["", f"Details: release/{ticket}/docs/HANDOVER.md"]
-    return lines
+    return "\n".join(lines) + "\n"
 
 
-def fingerprint(inv: Inventory, state: dict[str, Any], ticket: str) -> str:
-    return hashlib.sha256(
-        "\n".join(stable_lines(inv, state, ticket)).encode("utf-8")
-    ).hexdigest()
-
-
-def render(repo: Path, ticket: str, jira_status: str, date: str) -> str:
-    inv = load_inventory(repo, ticket)
-    state = _state_or_default(repo, ticket)
-    stable = stable_lines(inv, state, ticket)
-    rows = inv.rows()[0]
-    planned = sum(1 for _, c in rows if c[4] == "planned")
-    touched = sum(1 for _, c in rows if c[4] == "touched")
-    fp = hashlib.sha256("\n".join(stable).encode("utf-8")).hexdigest()
-    body = [
-        stable[0], f"Updated: {date}",
-        f"Status: {jira_status} | planned: {planned} | touched: {touched}",
-        *stable[1:], "", f"Fingerprint: {fp[:12]}",
-    ]  # fmt: skip
-    return "\n".join(body) + "\n"
-
-
-def fp_equal(a: str, b: str) -> bool:
-    return bool(a) and bool(b) and a[:12] == b[:12]
-
-
-def _has_content(inv: Inventory) -> bool:
-    return bool(inv.rows()[0]) or bool(inv.notes())
-
-
-def cmd_set_links(
-    repo: Path, ticket: str, pr: str | None = None, bast: str | None = None
-) -> None:
-    state = _state_or_default(repo, ticket)
-    if pr is not None:
-        state["pr"] = check_value(pr, "pr", True)
-    if bast is not None:
-        state["bast"] = check_value(bast, "bast", True)
-    save_state(repo, ticket, state)
-
-
-def cmd_changed(repo: Path, ticket: str, jira_status: str | None = None) -> str:
-    state = load_state(repo, ticket)
-    if state is None:
-        return "no-state"
-    if state["posting"].get("state") == "pending":
-        return "pending"
-    if state["closed"]:
-        if jira_status is not None and jira_status != "Done":
-            state["closed"] = False
-            save_state(repo, ticket, state)
-        else:
-            return "closed"
-    inv = load_inventory(repo, ticket)
-    if not state["posted_fingerprint"]:
-        return "changed" if _has_content(inv) else ""
-    current = fingerprint(inv, state, ticket)
-    return "" if fp_equal(current, state["posted_fingerprint"]) else "changed"
-
-
-def cmd_begin_post(repo: Path, ticket: str) -> None:
-    state = _state_or_default(repo, ticket)
-    if state["posting"].get("state") == "pending":
-        raise HandoverError("a post is already pending; recover it or run abort-post")
-    inv = load_inventory(repo, ticket)
-    state["posting"] = {
-        "state": "pending",
-        "approved": fingerprint(inv, state, ticket),
-        "since": dt.date.today().isoformat(),
-    }
-    save_state(repo, ticket, state)
-
-
-def cmd_abort_post(repo: Path, ticket: str) -> None:
-    state = _state_or_default(repo, ticket)
-    state["posting"] = {"state": "idle"}
-    save_state(repo, ticket, state)
-
-
-def cmd_mark_posted(
-    repo: Path, ticket: str, comment_id: str, date: str | None = None
-) -> None:
-    state = _state_or_default(repo, ticket)
-    if state["posting"].get("state") != "pending":
-        raise HandoverError("no post is pending; run begin-post first")
-    state["comment_id"] = check_value(str(comment_id), "comment id", True)
-    state["posted_fingerprint"] = state["posting"]["approved"]
-    state["posted_date"] = date or dt.date.today().isoformat()
-    state["posting"] = {"state": "idle"}
-    save_state(repo, ticket, state)
-
-
-def cmd_adopt(repo: Path, ticket: str, comment_id: str, fp: str) -> None:
-    state = _state_or_default(repo, ticket)
-    state["comment_id"] = check_value(str(comment_id), "comment id", True)
-    state["posted_fingerprint"] = check_value(fp, "fingerprint", True)
-    state["posting"] = {"state": "idle"}
-    save_state(repo, ticket, state)
-
-
-def cmd_close(repo: Path, ticket: str) -> None:
-    state = _state_or_default(repo, ticket)
-    if state["posting"].get("state") == "pending":
-        raise HandoverError("a post is pending; recover it before closing")
-    inv = load_inventory(repo, ticket)
-    published = fp_equal(fingerprint(inv, state, ticket), state["posted_fingerprint"])
-    if not published and _has_content(inv):
-        raise HandoverError("unpublished changes remain; post them before closing")
-    state["closed"] = True
-    save_state(repo, ticket, state)
-
-
-def cmd_reopen(repo: Path, ticket: str) -> None:
-    state = _state_or_default(repo, ticket)
-    state["closed"] = False
-    save_state(repo, ticket, state)
-
-
-CHECK_SKIP_NAMES = {"CONTEXT.md", "handover.state.json"}
+CHECK_SKIP_NAMES = {"CONTEXT.md"}
 
 
 def cmd_check(repo: Path, ticket: str) -> tuple[list[str], list[str]]:
@@ -643,7 +406,7 @@ def cmd_check(repo: Path, ticket: str) -> tuple[list[str], list[str]]:
     validate_ticket(ticket)
     sources: set[str] = set()
     for _, cells in load_inventory(repo, ticket).rows()[0]:
-        sources.update(split_list(cells[6]))
+        sources.update(split_list(cells[5]))
     dirs = [f"release/{ticket}/{d}" for d in ("ddl", "flink", "config", "data")]
     dirs.append(f"scratch/{ticket}")
     scanned: list[str] = []
@@ -669,13 +432,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def command(name: str, *, ticket: bool = True) -> argparse.ArgumentParser:
+    def command(name: str) -> argparse.ArgumentParser:
         p = sub.add_parser(name)
         p.add_argument(
             "--repo", default=None, help="repository (default: the current one)"
         )
-        if ticket:
-            p.add_argument("--ticket", required=True)
+        p.add_argument("--ticket", required=True)
         return p
 
     p = command("init")
@@ -689,34 +451,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("remove")
     for opt in ("platform", "locator", "object", "env"):
         p.add_argument(f"--{opt}", required=True)
-    p = command("plan-sync")
-    p.add_argument("--source", required=True)
-    p.add_argument("--objects-file", required=True)
-    p.add_argument("--allow-empty", action="store_true")
     p = command("note")
     p.add_argument("--text", required=True)
     p.add_argument("--allow-secret-like", action="store_true")
     p = command("set")
-    p.add_argument("--branch", default=None)
-    p.add_argument("--pr", default=None)
-    p.add_argument("--bast", default=None)
+    p.add_argument("--branch", required=True)
     command("show")
     command("check")
     p = command("render")
     p.add_argument("--jira-status", required=True)
     p.add_argument("--date", required=True)
-    p = command("changed")
-    p.add_argument("--jira-status", default=None)
-    command("begin-post")
-    command("abort-post")
-    p = command("mark-posted")
-    p.add_argument("--comment-id", required=True)
-    p.add_argument("--date", default=None)
-    p = command("adopt")
-    p.add_argument("--comment-id", required=True)
-    p.add_argument("--fingerprint", required=True)
-    command("close")
-    command("reopen")
     return parser
 
 
@@ -746,25 +490,11 @@ def run(args: argparse.Namespace) -> int:
         else:
             print("no such row")
             return 1
-    elif name == "plan-sync":
-        counts = cmd_plan_sync(
-            repo,
-            t,
-            args.source,
-            load_objects_file(Path(args.objects_file)),
-            args.allow_empty,
-        )
-        print(
-            f"added {counts['added']}, kept {counts['kept']}, removed {counts['removed']}"
-        )
     elif name == "note":
         cmd_note(repo, t, args.text, args.allow_secret_like)
         print("noted")
     elif name == "set":
-        if args.branch is not None:
-            cmd_set_branch(repo, t, args.branch)
-        if args.pr is not None or args.bast is not None:
-            cmd_set_links(repo, t, args.pr, args.bast)
+        cmd_set_branch(repo, t, args.branch)
         print("set")
     elif name == "show":
         print(cmd_show(repo, t), end="")
@@ -778,28 +508,6 @@ def run(args: argparse.Namespace) -> int:
         )
     elif name == "render":
         print(render(repo, t, args.jira_status, args.date), end="")
-    elif name == "changed":
-        word = cmd_changed(repo, t, args.jira_status)
-        if word:
-            print(word)
-    elif name == "begin-post":
-        cmd_begin_post(repo, t)
-        print("pending")
-    elif name == "abort-post":
-        cmd_abort_post(repo, t)
-        print("idle")
-    elif name == "mark-posted":
-        cmd_mark_posted(repo, t, args.comment_id, args.date)
-        print("posted")
-    elif name == "adopt":
-        cmd_adopt(repo, t, args.comment_id, args.fingerprint)
-        print("adopted")
-    elif name == "close":
-        cmd_close(repo, t)
-        print("closed")
-    elif name == "reopen":
-        cmd_reopen(repo, t)
-        print("reopened")
     return 0
 
 

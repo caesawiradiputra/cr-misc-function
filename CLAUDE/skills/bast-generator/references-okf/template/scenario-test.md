@@ -9,6 +9,6 @@ generated:
 status: draft
 ---
 
-Fill the "Test Scenario" and "PIC" columns with inferred scenarios; PIC is the user (`atlassianUserInfo`). Infer from the release folder: a change to an S1 variable gets "Generate Payload to S1", a schema change gets a row that verifies the schema.
+Fill the "Test Scenario" and "PIC" columns with inferred scenarios; PIC is the user (`atlassianUserInfo`). Infer from the release folder and use the terms of this ticket's own pipeline: a change to an S1 variable gets a row that runs the batch and checks that variable in the S1 input and the rule result, a schema change gets a row that verifies the schema. Never reuse a scenario name from another team's flow (a name such as "Generate Payload to S1" belongs to one specific flow).
 
 Leave Capture Screen empty (the engineer adds it by hand). If nothing can be inferred, leave the section empty rather than inventing scenarios.

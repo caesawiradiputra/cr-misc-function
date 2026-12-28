@@ -57,8 +57,8 @@ At most three lines, in English, after a `---` rule. It grows only as far as the
 
 ```text
 ---
-Prompt coach: I read this as "update today's logbook row for DA-1234".
-Better: "Please update today's logbook row for DA-1234."
+Prompt coach: I read this as "update today's logbook row for PROJ-1234".
+Better: "Please update today's logbook row for PROJ-1234."
 Why: Alternative reading: add a new row. Say which you meant.
 ```
 
@@ -74,8 +74,8 @@ Pipe one JSON object to the helper through a heredoc whose delimiter includes th
 ```bash
 python3 ~/.claude/skills/prompt-coach/coach.py add <<'COACH_JSON_END_a1b2c3d4'
 {"id": "a1b2c3d4", "verdict": "minor", "context": "Logbook session",
- "understanding": "Update today's logbook row for DA-1234",
- "alternatives": [], "rewrite": "Please update today's logbook row for DA-1234.",
+ "understanding": "Update today's logbook row for PROJ-1234",
+ "alternatives": [], "rewrite": "Please update today's logbook row for PROJ-1234.",
  "changes": "Added the object and the time frame.", "tags": ["missing-goal"]}
 COACH_JSON_END_a1b2c3d4
 ```
